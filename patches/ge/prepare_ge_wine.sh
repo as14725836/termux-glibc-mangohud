@@ -749,9 +749,34 @@ if 'FSYNC_SEMAPHORE' not in h:
         h=block+'\n'+h
         io.open(fp,'w',encoding='utf-8',errors='surrogateescape').write(h)
         print('[ge-wine]   已在 fsync.h 补齐 enum fsync_type 定义')
+        print('[ge-wine]   DIAG fsync.h head:', repr(io.open(fp,encoding='utf-8',errors='surrogateescape').read()[:300]))
     else:
         print('[ge-wine]   WARN: server/protocol.def 中无 enum fsync_type')
 PYFSYNC
+fi
+
+# fsync.c enum 终极兜底：直接在使用点所在编译单元注入定义
+if [ -f dlls/ntdll/unix/fsync.c ] && [ -f server/protocol.def ]; then
+  python3 - <<'PYFSYNCC'
+import io,re
+fp='dlls/ntdll/unix/fsync.c'
+dp='server/protocol.def'
+h=io.open(fp,encoding='utf-8',errors='surrogateescape').read()
+d=io.open(dp,encoding='utf-8',errors='surrogateescape').read()
+if 'FSYNC_SEMAPHORE' not in h:
+    m=re.search(r'(enum fsync_type\s*\{[^}]*\};)',d)
+    if m:
+        block=m.group(1)
+        u=re.search(r'(#define FSYNC_USED_BY_SERVER[^\n]*)',d)
+        if u: block=u.group(1)+'\n'+block
+        idx=h.find('#include')
+        if idx<0: idx=0
+        guard='#ifndef __WINE_TGMUX_FSYNC_ENUM_C'
+        block=(guard+'\n'+block+'\n#define __WINE_TGMUX_FSYNC_ENUM_C 1\n#endif\n\n')
+        h=h[:idx]+block+h[idx:]
+        io.open(fp,'w',encoding='utf-8',errors='surrogateescape').write(h)
+        print('[ge-wine]   已在 fsync.c 注入 enum fsync_type 定义')
+PYFSYNCC
 fi
 
 log "源码准备完成: $(pwd)"
