@@ -2102,7 +2102,8 @@ jobs:
           echo "--- 2) wineserver EXE 镜像地址区间 ---"
           if [ -f server/mapping.c ]; then
             perl -pi -e 's/0x7ff600000000/0x7f00000000/g; s/0x7ff800000000/0x7f80000000/g' server/mapping.c
-            grep -n "0x7f00000000\|0x7f80000000" server/mapping.c
+            grep -n "0x7f00000000\|0x7f80000000" server/mapping.c \
+              || echo "  WARN: server/mapping.c 无高地址常量可替换（该源码可能已用低地址），跳过"
             if grep -q "0x7ff600000000\|0x7ff800000000" server/mapping.c; then
               echo "FATAL: server/mapping.c 仍有高地址常量"
               exit 1
