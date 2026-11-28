@@ -705,6 +705,7 @@ def_path='server/protocol.def'
 h_path='include/wine/server_protocol.h'
 d=io.open(def_path,encoding='utf-8',errors='surrogateescape').read()
 h=io.open(h_path,encoding='utf-8',errors='surrogateescape').read()
+print('[ge-wine]   DIAG def_has_fsync=%s hdr_has_fsync=%s' % ('FSYNC_SEMAPHORE' in d, 'FSYNC_SEMAPHORE' in h))
 if 'FSYNC_SEMAPHORE' in d and 'FSYNC_SEMAPHORE' not in h:
     m=re.search(r'(enum fsync_type\s*\{[^}]*\};)',d)
     if m:
@@ -722,6 +723,35 @@ if 'FSYNC_SEMAPHORE' in d and 'FSYNC_SEMAPHORE' not in h:
     else:
         print('[ge-wine]   WARN: protocol.def 中未找到 enum fsync_type 块')
 PYPROTO
+fi
+
+
+# ---- fsync.h enum fsync_type 兜底（关键）----
+# 新 pin 的 dlls/ntdll/unix/fsync.c 使用 enum fsync_type（FSYNC_SEMAPHORE 等），
+# 但构建目录里的 wine/server.h -> server_protocol.h 可能不含该枚举，导致
+#   error: 'FSYNC_SEMAPHORE' undeclared / enum fsync_type incomplete type
+# 直接在 fsync.h 顶部补一份枚举定义（幂等；已存在则跳过）。
+if [ -f dlls/ntdll/unix/fsync.h ] && [ -f server/protocol.def ]; then
+  python3 - <<'PYFSYNC'
+import io,re
+fp='dlls/ntdll/unix/fsync.h'
+dp='server/protocol.def'
+h=io.open(fp,encoding='utf-8',errors='surrogateescape').read()
+d=io.open(dp,encoding='utf-8',errors='surrogateescape').read()
+if 'FSYNC_SEMAPHORE' not in h:
+    m=re.search(r'(enum fsync_type\s*\{[^}]*\};)',d)
+    if m:
+        block=m.group(1)
+        u=re.search(r'(#define FSYNC_USED_BY_SERVER[^\n]*)',d)
+        if u: block=u.group(1)+'\n'+block
+        guard='#ifndef __WINE_TGMUX_FSYNC_ENUM'
+        block=(guard+'\n'+block+'\n#define __WINE_TGMUX_FSYNC_ENUM 1\n#endif\n')
+        h=block+'\n'+h
+        io.open(fp,'w',encoding='utf-8',errors='surrogateescape').write(h)
+        print('[ge-wine]   已在 fsync.h 补齐 enum fsync_type 定义')
+    else:
+        print('[ge-wine]   WARN: server/protocol.def 中无 enum fsync_type')
+PYFSYNC
 fi
 
 log "源码准备完成: $(pwd)"
