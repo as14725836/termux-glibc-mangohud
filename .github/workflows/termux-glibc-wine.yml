@@ -1782,6 +1782,10 @@ jobs:
           echo "构建名称: $BUILD_NAME"
 
           # DWProton 函数补丁（所有源码分支统一尝试，仅兼容者应用）
+          # vanilla (wine-mirror/wine 11.0) 无 esync：应用自包含 esync/fsync 补丁
+          if [ "$WINE_BRANCH" = "vanilla" ]; then
+            _ep="$GITHUB_WORKSPACE/patches/dwproton-esync/0001-vanilla-esync-selfcontained.patch"; if [ -f "$_ep" ] && git apply --check --whitespace=error-all "$_ep" >/dev/null 2>&1; then git apply --whitespace=error-all "$_ep" && echo "OK: vanilla esync patch applied" || echo "WARN: vanilla esync patch failed"; else echo "SKIP: vanilla esync patch not applicable"; fi
+          fi
           bash "${GITHUB_WORKSPACE}/patches/apply_dwproton_functions.sh" "$PWD" || echo "WARN: function patches skipped"
           # Custom patches
 
