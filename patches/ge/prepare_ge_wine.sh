@@ -694,19 +694,34 @@ log "  dlls 数量:            $(ls dlls | wc -l)"
 log "  VERSION:              $(cat VERSION)"
 
 # ---- protocol.def / server_protocol.h 一致性（关键）----
-# Valve pin 里已提交了一份预生成的 include/wine/server_protocol.h，但它与
-# server/protocol.def 不同步：protocol.def 里有 enum fsync_type
-# （FSYNC_SEMAPHORE 等），而预生成的 .h 里没有。若 make 判定 .h 不旧于
-# .def，就不会重新生成，导致 dlls/ntdll/unix/fsync.c 报
-#   error: 'FSYNC_SEMAPHORE' undeclared / enum fsync_type incomplete type
-# 处理：确认 protocol.def 含 FSYNC 枚举时，删除预生成的 .h 并 touch .def，
-# 强制 make 用 widl 重新生成（别的情况下保持原样，不动别的分支）。
-if [ -f server/protocol.def ] && grep -q 'FSYNC_SEMAPHORE' server/protocol.def; then
-  if [ -f include/wine/server_protocol.h ] && ! grep -q 'FSYNC_SEMAPHORE' include/wine/server_protocol.h; then
-    log "  预生成的 server_protocol.h 缺少 FSYNC 枚举，删除以强制 widl 重新生成"
-    rm -f include/wine/server_protocol.h
-  fi
-  touch server/protocol.def
+# Valve pin 及 GE 补丁会让 server/protocol.def 定义 enum fsync_type，但
+# include/wine/server_protocol.h 可能缺少该枚举（不同步或未重新生成），
+# 导致 dlls/ntdll/unix/fsync.c 报 'FSYNC_SEMAPHORE' undeclared。
+# 直接从 protocol.def 提取枚举块补入 .h，不依赖 widl/make 规则。
+if [ -f server/protocol.def ] && [ -f include/wine/server_protocol.h ]; then
+  python3 - <<'PYPROTO'
+import io,re
+def_path='server/protocol.def'
+h_path='include/wine/server_protocol.h'
+d=io.open(def_path,encoding='utf-8',errors='surrogateescape').read()
+h=io.open(h_path,encoding='utf-8',errors='surrogateescape').read()
+if 'FSYNC_SEMAPHORE' in d and 'FSYNC_SEMAPHORE' not in h:
+    m=re.search(r'(enum fsync_type\s*\{[^}]*\};)',d)
+    if m:
+        block=m.group(1)
+        used=re.search(r'(#define FSYNC_USED_BY_SERVER[^\n]*)',d)
+        if used:
+            block=used.group(1)+'\n'+block
+        marker='typedef unsigned int obj_handle_t;'
+        if marker in h:
+            h=h.replace(marker,block+'\n\n'+marker,1)
+        else:
+            h=block+'\n\n'+h
+        io.open(h_path,'w',encoding='utf-8',errors='surrogateescape').write(h)
+        print('[ge-wine]   已把 enum fsync_type 从 protocol.def 同步进 server_protocol.h')
+    else:
+        print('[ge-wine]   WARN: protocol.def 中未找到 enum fsync_type 块')
+PYPROTO
 fi
 
 log "源码准备完成: $(pwd)"
