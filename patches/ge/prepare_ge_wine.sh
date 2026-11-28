@@ -50,9 +50,32 @@
 
 set -euo pipefail
 
-WINE_PIN="${GE_WINE_PIN:-c53678ab22a85f0fad3588dd34f0452a463bd015}"
-STAGING_PIN="${GE_STAGING_PIN:-6cc805ea57132eeaf44764e9213823c9b8d0d300}"
 GE_REPO="${GE_REPO:-gloriouseggroll/proton-ge-custom}"
+
+# pin 默认跟随 GE 仓库当前 .gitmodules 指向的提交，避免硬编码 pin 与
+# 最新 ge-* 补丁集基线错配（例如旧 pin 的 dlls/winegstreamer 只有 194 行，
+# 而新版 ge-video-rework/0001 要求 196 行，导致整组 146 份补丁全部 strict 失败）。
+# 探测失败时回退到内置 pin。
+_ge_pin_of() {
+    # $1 = submodule 名（wine / wine-staging）
+    local name="$1" sha=""
+    if command -v curl >/dev/null 2>&1; then
+        sha="$(curl -sfL --max-time 20 \
+            -H 'Accept: application/vnd.github+json' \
+            ${GITHUB_TOKEN:+-H "Authorization: Bearer ${GITHUB_TOKEN}"} \
+            "https://api.github.com/repos/${GE_REPO}/contents/${name}" 2>/dev/null \
+            | sed -n 's/.*"sha"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' | head -n1)"
+    fi
+    printf '%s' "$sha"
+}
+
+_DETECTED_WINE_PIN="$(_ge_pin_of wine)"
+_DETECTED_STAGING_PIN="$(_ge_pin_of wine-staging)"
+[ -n "$_DETECTED_WINE_PIN" ] || _DETECTED_WINE_PIN="0be231deb686bc9c9dd15dae836baa5b3b02150e"
+[ -n "$_DETECTED_STAGING_PIN" ] || _DETECTED_STAGING_PIN="6cc805ea57132eeaf44764e9213823c9b8d0d300"
+
+WINE_PIN="${GE_WINE_PIN:-$_DETECTED_WINE_PIN}"
+STAGING_PIN="${GE_STAGING_PIN:-$_DETECTED_STAGING_PIN}"
 GE_ENABLE_WAYLAND="${GE_ENABLE_WAYLAND:-0}"
 # 默认对全部补丁集启用严格（原子）应用：git apply 失败即跳过，不回退 GNU patch。
 # 原因：GNU patch 会部分应用（Hunk #1 打上、#2 失败），对纯增量补丁会
