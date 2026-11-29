@@ -693,6 +693,10 @@ log "  config.h.in:          $(wc -l < include/config.h.in) 行"
 log "  dlls 数量:            $(ls dlls | wc -l)"
 log "  VERSION:              $(cat VERSION)"
 
+log "  === protocol regen marker v2 (make_requests) ==="
+if [ ! -f server/protocol.def ]; then log "  DIAG: server/protocol.def 不存在"; fi
+if [ ! -x tools/make_requests ]; then log "  DIAG: tools/make_requests 不可执行"; fi
+log "  DIAG def_qdf=$(grep -c query_directory_file server/protocol.def 2>/dev/null || echo NA) hdr_qdf=$(grep -c query_directory_file include/wine/server_protocol.h 2>/dev/null || echo NA)"
 # ---- 重新生成 server 协议头（关键）----
 # Valve pin 自带的 include/wine/server_protocol.h 常常与 server/protocol.def
 # 不同步（缺 enum fsync_type、REQ_query_directory_file 等），会导致 fsync.c /
