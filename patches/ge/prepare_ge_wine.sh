@@ -693,25 +693,6 @@ log "  config.h.in:          $(wc -l < include/config.h.in) 行"
 log "  dlls 数量:            $(ls dlls | wc -l)"
 log "  VERSION:              $(cat VERSION)"
 
-log "  === protocol regen marker v2 (make_requests) ==="
-if [ ! -f server/protocol.def ]; then log "  DIAG: server/protocol.def 不存在"; fi
-if [ ! -x tools/make_requests ]; then log "  DIAG: tools/make_requests 不可执行"; fi
-log "  DIAG def_qdf=$(grep -c query_directory_file server/protocol.def 2>/dev/null || echo NA) hdr_qdf=$(grep -c query_directory_file include/wine/server_protocol.h 2>/dev/null || echo NA)"
-# ---- 重新生成 server 协议头（关键）----
-# Valve pin 自带的 include/wine/server_protocol.h 常常与 server/protocol.def
-# 不同步（缺 enum fsync_type、REQ_query_directory_file 等），会导致 fsync.c /
-# file.c 编译报 undeclared。用 Wine 官方工具从 protocol.def 完整重生成：
-#   include/wine/server_protocol.h, server/request_handlers.h,
-#   server/request_trace.h（tools/make_requests 用 perl，configure 前即可运行）。
-if [ -f server/protocol.def ] && [ -x tools/make_requests ]; then
-  _proto_before="$(sha256sum include/wine/server_protocol.h 2>/dev/null | cut -d" " -f1)"
-  perl tools/make_requests
-  _proto_after="$(sha256sum include/wine/server_protocol.h 2>/dev/null | cut -d" " -f1)"
-  if [ "$_proto_before" != "$_proto_after" ]; then
-    log "  已用 tools/make_requests 从 protocol.def 重新生成 server 协议头"
-  fi
-else
-  log "  WARN: 缺少 server/protocol.def 或 tools/make_requests，跳过协议头重生成"
-fi
-
+# 协议头由上层 workflow 在 make 前用 tools/make_requests 统一重生成，
+# 避免 Valve pin 预生成的 server_protocol.h 与 protocol.def 不同步。
 log "源码准备完成: $(pwd)"
