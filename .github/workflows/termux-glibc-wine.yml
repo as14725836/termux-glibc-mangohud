@@ -2569,6 +2569,14 @@ jobs:
           echo "开始构建 Wine WOW64"
           echo "=========================================="
 
+          # GE 源码准备阶段生成的 server_protocol.h 可能被 configure/autogen 覆盖，
+          # 这里在 make 前用 Wine 官方工具从 protocol.def 完整重生成，避免协议不同步
+          # （缺 FSYNC_* / REQ_query_directory_file 导致 fsync.c、file.c 编译失败）。
+          if [ -f "$WINE_SRCDIR/server/protocol.def" ] && [ -x "$WINE_SRCDIR/tools/make_requests" ]; then
+            ( cd "$WINE_SRCDIR" && perl tools/make_requests ) \
+              && echo "OK: server 协议头已在 make 前重生成" \
+              || echo "WARN: make_requests 失败，沿用现有头"
+          fi
           make -j"$(nproc)"
 
           make install
