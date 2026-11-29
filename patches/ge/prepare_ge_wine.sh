@@ -693,90 +693,21 @@ log "  config.h.in:          $(wc -l < include/config.h.in) 行"
 log "  dlls 数量:            $(ls dlls | wc -l)"
 log "  VERSION:              $(cat VERSION)"
 
-# ---- protocol.def / server_protocol.h 一致性（关键）----
-# Valve pin 及 GE 补丁会让 server/protocol.def 定义 enum fsync_type，但
-# include/wine/server_protocol.h 可能缺少该枚举（不同步或未重新生成），
-# 导致 dlls/ntdll/unix/fsync.c 报 'FSYNC_SEMAPHORE' undeclared。
-# 直接从 protocol.def 提取枚举块补入 .h，不依赖 widl/make 规则。
-if [ -f server/protocol.def ] && [ -f include/wine/server_protocol.h ]; then
-  python3 - <<'PYPROTO'
-import io,re
-def_path='server/protocol.def'
-h_path='include/wine/server_protocol.h'
-d=io.open(def_path,encoding='utf-8',errors='surrogateescape').read()
-h=io.open(h_path,encoding='utf-8',errors='surrogateescape').read()
-print('[ge-wine]   DIAG def_has_fsync=%s hdr_has_fsync=%s' % ('FSYNC_SEMAPHORE' in d, 'FSYNC_SEMAPHORE' in h))
-if 'FSYNC_SEMAPHORE' in d and 'FSYNC_SEMAPHORE' not in h:
-    m=re.search(r'(enum fsync_type\s*\{[^}]*\};)',d)
-    if m:
-        block=m.group(1)
-        used=re.search(r'(#define FSYNC_USED_BY_SERVER[^\n]*)',d)
-        if used:
-            block=used.group(1)+'\n'+block
-        marker='typedef unsigned int obj_handle_t;'
-        if marker in h:
-            h=h.replace(marker,block+'\n\n'+marker,1)
-        else:
-            h=block+'\n\n'+h
-        io.open(h_path,'w',encoding='utf-8',errors='surrogateescape').write(h)
-        print('[ge-wine]   已把 enum fsync_type 从 protocol.def 同步进 server_protocol.h')
-    else:
-        print('[ge-wine]   WARN: protocol.def 中未找到 enum fsync_type 块')
-PYPROTO
-fi
-
-
-# ---- fsync.h enum fsync_type 兜底（关键）----
-# 新 pin 的 dlls/ntdll/unix/fsync.c 使用 enum fsync_type（FSYNC_SEMAPHORE 等），
-# 但构建目录里的 wine/server.h -> server_protocol.h 可能不含该枚举，导致
-#   error: 'FSYNC_SEMAPHORE' undeclared / enum fsync_type incomplete type
-# 直接在 fsync.h 顶部补一份枚举定义（幂等；已存在则跳过）。
-if [ -f dlls/ntdll/unix/fsync.h ] && [ -f server/protocol.def ]; then
-  python3 - <<'PYFSYNC'
-import io,re
-fp='dlls/ntdll/unix/fsync.h'
-dp='server/protocol.def'
-h=io.open(fp,encoding='utf-8',errors='surrogateescape').read()
-d=io.open(dp,encoding='utf-8',errors='surrogateescape').read()
-if 'FSYNC_SEMAPHORE' not in h:
-    m=re.search(r'(enum fsync_type\s*\{[^}]*\};)',d)
-    if m:
-        block=m.group(1)
-        u=re.search(r'(#define FSYNC_USED_BY_SERVER[^\n]*)',d)
-        if u: block=u.group(1)+'\n'+block
-        guard='#ifndef __WINE_TGMUX_FSYNC_ENUM'
-        block=(guard+'\n'+block+'\n#define __WINE_TGMUX_FSYNC_ENUM 1\n#endif\n')
-        h=block+'\n'+h
-        io.open(fp,'w',encoding='utf-8',errors='surrogateescape').write(h)
-        print('[ge-wine]   已在 fsync.h 补齐 enum fsync_type 定义')
-        print('[ge-wine]   DIAG fsync.h head:', repr(io.open(fp,encoding='utf-8',errors='surrogateescape').read()[:300]))
-    else:
-        print('[ge-wine]   WARN: server/protocol.def 中无 enum fsync_type')
-PYFSYNC
-fi
-
-# fsync.c enum 终极兜底：直接在使用点所在编译单元注入定义
-if [ -f dlls/ntdll/unix/fsync.c ] && [ -f server/protocol.def ]; then
-  python3 - <<'PYFSYNCC'
-import io,re
-fp='dlls/ntdll/unix/fsync.c'
-dp='server/protocol.def'
-h=io.open(fp,encoding='utf-8',errors='surrogateescape').read()
-d=io.open(dp,encoding='utf-8',errors='surrogateescape').read()
-if 'FSYNC_SEMAPHORE' not in h:
-    m=re.search(r'(enum fsync_type\s*\{[^}]*\};)',d)
-    if m:
-        block=m.group(1)
-        u=re.search(r'(#define FSYNC_USED_BY_SERVER[^\n]*)',d)
-        if u: block=u.group(1)+'\n'+block
-        idx=h.find('#include')
-        if idx<0: idx=0
-        guard='#ifndef __WINE_TGMUX_FSYNC_ENUM_C'
-        block=(guard+'\n'+block+'\n#define __WINE_TGMUX_FSYNC_ENUM_C 1\n#endif\n\n')
-        h=h[:idx]+block+h[idx:]
-        io.open(fp,'w',encoding='utf-8',errors='surrogateescape').write(h)
-        print('[ge-wine]   已在 fsync.c 注入 enum fsync_type 定义')
-PYFSYNCC
+# ---- 重新生成 server 协议头（关键）----
+# Valve pin 自带的 include/wine/server_protocol.h 常常与 server/protocol.def
+# 不同步（缺 enum fsync_type、REQ_query_directory_file 等），会导致 fsync.c /
+# file.c 编译报 undeclared。用 Wine 官方工具从 protocol.def 完整重生成：
+#   include/wine/server_protocol.h, server/request_handlers.h,
+#   server/request_trace.h（tools/make_requests 用 perl，configure 前即可运行）。
+if [ -f server/protocol.def ] && [ -x tools/make_requests ]; then
+  _proto_before="$(sha256sum include/wine/server_protocol.h 2>/dev/null | cut -d" " -f1)"
+  perl tools/make_requests
+  _proto_after="$(sha256sum include/wine/server_protocol.h 2>/dev/null | cut -d" " -f1)"
+  if [ "$_proto_before" != "$_proto_after" ]; then
+    log "  已用 tools/make_requests 从 protocol.def 重新生成 server 协议头"
+  fi
+else
+  log "  WARN: 缺少 server/protocol.def 或 tools/make_requests，跳过协议头重生成"
 fi
 
 log "源码准备完成: $(pwd)"
