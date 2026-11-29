@@ -1684,6 +1684,10 @@ jobs:
 
             fi
 
+            # GE-Proton 为实验性分支：Valve wine pin + GE 补丁集 + FFmpeg 8
+            # 存在多重上游版本错配，当前可能编译失败（已知限制）。
+            # 稳定分支请用 staging / vanilla / staging-tkg / proton-9.0-x86_64。
+            echo "::warning::ge-proton 为实验性分支，已知可能存在上游版本错配导致编译失败；如需稳定产物请改用 staging/vanilla/staging-tkg/proton-9.0-x86_64"
             bash "${GITHUB_WORKSPACE}/patches/ge/prepare_ge_wine.sh"
 
             SOURCE_DIR="wine"
