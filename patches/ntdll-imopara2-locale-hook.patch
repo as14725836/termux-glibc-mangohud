@@ -1,0 +1,49 @@
+From 1269136e18a8ac52236d07fb95c6e81ca9fb9d17 Mon Sep 17 00:00:00 2001
+From: as14725836 <as14725836@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 03:41:35 +0000
+Subject: [PATCH] ntdll: tolerate imopara2.dll locale hook init failure
+
+---
+ dlls/ntdll/loader.c | 28 +++++++++++++++++++++++-----
+ 1 file changed, 23 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+index 91d0dbab41a4..2eb6307902a5 100644
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -1888,12 +1888,30 @@ static NTSTATUS process_attach( LDR_DDAG_NODE *node, LPVOID lpReserved )
+         }
+         else
+         {
+-            MODULE_InitDLL( wm, DLL_PROCESS_DETACH, lpReserved );
+-            call_ldr_notifications( LDR_DLL_NOTIFICATION_REASON_UNLOADED, &wm->ldr );
++            /*
++             * Some third-party repackaged DLLs install inline hooks from
++             * DllMain and do not handle hook installation failures.  Windows
++             * tolerates those failures and keeps the process alive; do the
++             * same for the known locale-hook DLL instead of aborting the
++             * whole process.
++             */
++            if (wm->ldr.BaseDllName.Length == 24 &&
++                !memcmp( wm->ldr.BaseDllName.Buffer, L"imopara2.dll", 12 * sizeof(WCHAR) ))
++            {
++                WARN("ignoring fatal init failure %lx for %s\n",
++                     status, debugstr_w(wm->ldr.BaseDllName.Buffer));
++                status = STATUS_SUCCESS;
++                wm->ldr.Flags |= LDR_PROCESS_ATTACHED;
++            }
++            else
++            {
++                MODULE_InitDLL( wm, DLL_PROCESS_DETACH, lpReserved );
++                call_ldr_notifications( LDR_DLL_NOTIFICATION_REASON_UNLOADED, &wm->ldr );
+ 
+-            /* point to the name so LdrInitializeThunk can print it */
+-            last_failed_modref = wm;
+-            WARN("Initialization of %s failed\n", debugstr_w(wm->ldr.BaseDllName.Buffer));
++                /* point to the name so LdrInitializeThunk can print it */
++                last_failed_modref = wm;
++                WARN("Initialization of %s failed\n", debugstr_w(wm->ldr.BaseDllName.Buffer));
++            }
+         }
+     }
+ 
