@@ -1785,6 +1785,19 @@ jobs:
 
           echo "构建名称: $BUILD_NAME"
 
+          # imopara2.dll locale hook init 容错补丁（所有源码分支统一尝试）
+          # 来自 as14725836/wine@1269136e：忽略已知 locale-hook DLL 的
+          # DllMain inline-hook 初始化失败，避免整个进程被中止。
+          _imp="$GITHUB_WORKSPACE/patches/ntdll-imopara2-locale-hook.patch"
+          if [ -f "$_imp" ] && [ -f dlls/ntdll/loader.c ]; then
+            if git apply --check --whitespace=nowarn "$_imp" >/dev/null 2>&1; then
+              git apply --whitespace=nowarn "$_imp" \
+                && echo "OK: imopara2 locale hook patch applied ($WINE_BRANCH)" \
+                || echo "WARN: imopara2 patch apply failed ($WINE_BRANCH)"
+            else
+              echo "SKIP: imopara2 patch not applicable ($WINE_BRANCH)"
+            fi
+          fi
           # DWProton 函数补丁（所有源码分支统一尝试，仅兼容者应用）
           # vanilla (wine-mirror/wine 11.0) 无 esync：应用自包含 esync/fsync 补丁
           if [ "$WINE_BRANCH" = "vanilla" ]; then
