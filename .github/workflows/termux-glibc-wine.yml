@@ -483,6 +483,22 @@ jobs:
               *)        echo "WARN: imopara2/virtual.c injection skipped (proton: $PROTON_BRANCH): $_out" ;;
             esac
           fi
+          # CPU topology from process affinity (as14725836/wine@643ba914)
+          # branch-agnostic injector: fills cpu_override from sched_getaffinity()
+          # when WINE_CPU_TOPOLOGY is unset; also adds the configure check on
+          # branches whose configure.ac lacks HAVE_SCHED_SETAFFINITY.
+          # Branches without the cpu_override infrastructure are safely skipped.
+          _inj="$GITHUB_WORKSPACE/patches/inject_cpu_topology_affinity.py"
+          if [ -f "$_inj" ] && [ -f dlls/ntdll/unix/system.c ]; then
+            _out="$(python3 "$_inj" "$PWD" 2>&1)" || _out="error"
+            printf '%s\n' "$_out"
+            _res="$(printf '%s\n' "$_out" | tail -n 1)"
+            case "$_res" in
+              injected) echo "OK: CPU topology from affinity injected (proton: $PROTON_BRANCH)" ;;
+              already)  echo "OK(already): CPU topology from affinity present (proton: $PROTON_BRANCH)" ;;
+              *)        echo "WARN: CPU topology affinity injection skipped (proton: $PROTON_BRANCH): $_out" ;;
+            esac
+          fi
           echo "DWPROTON_TERMUX_STATUS=disabled" >> "$GITHUB_ENV"
           echo "DWPROTON_FSYNC_STATUS=unchanged" >> "$GITHUB_ENV"
           echo "DWPROTON_ESYNC_STATUS=unchanged" >> "$GITHUB_ENV"
@@ -1812,6 +1828,22 @@ jobs:
               injected) echo "OK: imopara2 tolerance + virtual.c align guard injected ($WINE_BRANCH)" ;;
               already)  echo "OK(already): imopara2 tolerance + virtual.c align guard present ($WINE_BRANCH)" ;;
               *)        echo "WARN: imopara2/virtual.c injection skipped ($WINE_BRANCH): $_out" ;;
+            esac
+          fi
+          # CPU topology from process affinity (as14725836/wine@643ba914)
+          # branch-agnostic injector: fills cpu_override from sched_getaffinity()
+          # when WINE_CPU_TOPOLOGY is unset; also adds the configure check on
+          # branches whose configure.ac lacks HAVE_SCHED_SETAFFINITY.
+          # Branches without the cpu_override infrastructure are safely skipped.
+          _inj="$GITHUB_WORKSPACE/patches/inject_cpu_topology_affinity.py"
+          if [ -f "$_inj" ] && [ -f dlls/ntdll/unix/system.c ]; then
+            _out="$(python3 "$_inj" "$PWD" 2>&1)" || _out="error"
+            printf '%s\n' "$_out"
+            _res="$(printf '%s\n' "$_out" | tail -n 1)"
+            case "$_res" in
+              injected) echo "OK: CPU topology from affinity injected ($WINE_BRANCH)" ;;
+              already)  echo "OK(already): CPU topology from affinity present ($WINE_BRANCH)" ;;
+              *)        echo "WARN: CPU topology affinity injection skipped ($WINE_BRANCH): $_out" ;;
             esac
           fi
           # DWProton 函数补丁（所有源码分支统一尝试，仅兼容者应用）
