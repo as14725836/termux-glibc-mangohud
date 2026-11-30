@@ -912,6 +912,37 @@ jobs:
           fi
 
       # ============================================================
+      # imopara2.dll locale hook init failure tolerance (commit 1269136e)
+      # ============================================================
+      - name: Apply imopara2.dll locale hook tolerant patch
+        shell: bash
+        run: |
+          set -eux
+          cd "${WINE_SOURCE_DIR}/source"
+          _PATCH_URL="https://github.com/as14725836/wine/commit/1269136e18a8ac52236d07fb95c6e81ca9fb9d17.patch"
+          _P="${TMPDIR:-/tmp}/imopara2-locale-hook-tolerate.patch"
+          if [ ! -f dlls/ntdll/loader.c ]; then
+            echo "WARN: dlls/ntdll/loader.c missing, skip imopara2 patch"
+            exit 0
+          fi
+          if grep -q 'ignoring fatal init failure' dlls/ntdll/loader.c 2>/dev/null; then
+            echo "OK(already): loader.c already has imopara2 tolerance"
+            exit 0
+          fi
+          curl -fsSL --retry 2 -o "$_P" "$_PATCH_URL" || {
+            echo "WARN: imopara2 patch download failed, skip"; exit 0; }
+          _out="$(patch -p1 --batch --dry-run --forward --no-backup-if-mismatch --fuzz=3 < "$_P" 2>&1)" || true
+          if echo "$_out" | grep -qE 'FAILED|hunk ignored|can.t find file'; then
+            echo "SKIP: imopara2 patch incompatible with current source"
+            echo "$_out" | grep -E 'FAILED|hunk ignored' | head -5 || true
+          elif patch -p1 --batch --forward --no-backup-if-mismatch --fuzz=3 < "$_P" >/dev/null 2>&1; then
+            echo "OK: imopara2 patch applied"
+          else
+            echo "SKIP: imopara2 patch apply failed"
+          fi
+          rm -f "$_P"
+          echo "imopara2 self-check: $(grep -c 'ignoring fatal init failure' dlls/ntdll/loader.c 2>/dev/null || echo 0)"
+      # ============================================================
       # 8. Termux compatibility patches
       #
       # 注意：外部 gstreamer01.patch 与当前 Proton 分支上下文不匹配，
