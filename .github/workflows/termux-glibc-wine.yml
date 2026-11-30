@@ -470,6 +470,17 @@ jobs:
           cd "$WINE_SOURCE_DIR"
           # 函数补丁先执行；其旧回滚路径不得抹除后面的通用路径策略。
           bash "${GITHUB_WORKSPACE}/patches/apply_dwproton_functions.sh" "$PWD" || echo "WARN: function patches skipped"
+          # imopara2.dll locale hook init 容错（所有 Proton 源码分支统一尝试）
+          # 来自 as14725836/wine@1269136e，用正则注入器兼容各版本 loader.c。
+          _inj="$GITHUB_WORKSPACE/patches/inject_imopara2.py"
+          if [ -f "$_inj" ] && [ -f dlls/ntdll/loader.c ]; then
+            _res="$(python3 "$_inj" dlls/ntdll/loader.c 2>&1)" || _res="error"
+            case "$_res" in
+              injected) echo "OK: imopara2 locale hook injected (proton: $PROTON_BRANCH)" ;;
+              already)  echo "OK: imopara2 locale hook already present (proton: $PROTON_BRANCH)" ;;
+              *)        echo "WARN: imopara2 injection skipped (proton: $PROTON_BRANCH): $_res" ;;
+            esac
+          fi
           echo "DWPROTON_TERMUX_STATUS=disabled" >> "$GITHUB_ENV"
           echo "DWPROTON_FSYNC_STATUS=unchanged" >> "$GITHUB_ENV"
           echo "DWPROTON_ESYNC_STATUS=unchanged" >> "$GITHUB_ENV"
