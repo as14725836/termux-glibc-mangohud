@@ -75,8 +75,19 @@ if __name__ == '__main__':
     # virtual.c is at <root>/dlls/ntdll/unix/virtual.c; loader.c at <root>/dlls/ntdll/loader.c
     vdir=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(p))))
     vp=os.path.join(vdir,'dlls','ntdll','unix','virtual.c')
+    vst='skip'
     if os.path.isfile(vp):
         vs=io.open(vp,encoding='utf-8',errors='surrogateescape').read()
-        vo,vs_st=inject_virtual_align(vs)
-        print('virtual:',vs_st)
-        if vs_st=='injected': io.open(vp,'w',encoding='utf-8',errors='surrogateescape').write(vo)
+        vo,vst=inject_virtual_align(vs)
+        print('virtual:',vst)
+        if vst=='injected': io.open(vp,'w',encoding='utf-8',errors='surrogateescape').write(vo)
+    else:
+        print('virtual: skip (virtual.c not found)')
+    # 最后一行必须是单 token 状态，CI 用 tail -n 1 精确匹配 injected/already/no-match。
+    # 之前多行输出导致 workflow 里 case "$_res" in injected) 永不命中，日志误报 skipped。
+    if 'injected' in (st, vst):
+        print('injected')
+    elif 'no-match' in (st, vst):
+        print('no-match')
+    else:
+        print('already')
