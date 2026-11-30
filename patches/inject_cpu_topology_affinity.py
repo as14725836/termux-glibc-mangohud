@@ -131,12 +131,14 @@ static ULONG_PTR termux_cpu_topology_map_mask( ULONG_PTR mask )
     return mask;
 #endif
 }
-static void termux_cpu_topology_apply_count(void)
+static ULONG termux_cpu_topology_cpu_count( ULONG count )
 {
 #ifdef HAVE_SCHED_SETAFFINITY
-    if (termux_cpu_affinity_active()) cpu_count = termux_cpu_affinity_count;
+    if (termux_cpu_affinity_active()) return termux_cpu_affinity_count;
 #endif
+    return count;
 }
+
 """
 
 FALLBACK_FUNCS = (
@@ -207,11 +209,27 @@ def patch_fallback(text):
     if hits < 2 or "termux_cpu_topology_map_mask( mask );" not in out:
         return text, "no-match"
 
-    out = out.replace(
-        "    init_cpu_model();\n",
-        "    termux_cpu_topology_apply_count();\n    init_cpu_model();\n",
-        1,
-    )
+    if "ULONG cpu_count = 1;" in out:
+        old_assign = (
+            "#ifdef _SC_NPROCESSORS_ONLN\n"
+            "    num = sysconf(_SC_NPROCESSORS_ONLN);\n"
+            "    if (num >= 1) cpu_count = num;\n"
+        )
+        new_assign = (
+            "#ifdef _SC_NPROCESSORS_ONLN\n"
+            "    num = sysconf(_SC_NPROCESSORS_ONLN);\n"
+            "    if (num >= 1) cpu_count = termux_cpu_topology_cpu_count( num );\n"
+        )
+        if old_assign not in out:
+            return text, "no-match"
+        out = out.replace(old_assign, new_assign, 1)
+    else:
+        old_assign = "    peb->NumberOfProcessors = num;\n"
+        new_assign = "    peb->NumberOfProcessors = termux_cpu_topology_cpu_count( num );\n"
+        if old_assign not in out:
+            return text, "no-match"
+        out = out.replace(old_assign, new_assign, 1)
+
     if MARK not in out:
         return text, "no-match"
     return out, "injected"
