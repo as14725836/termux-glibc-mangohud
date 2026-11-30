@@ -474,11 +474,13 @@ jobs:
           # 来自 as14725836/wine@1269136e，用正则注入器兼容各版本 loader.c。
           _inj="$GITHUB_WORKSPACE/patches/inject_imopara2.py"
           if [ -f "$_inj" ] && [ -f dlls/ntdll/loader.c ]; then
-            _res="$(python3 "$_inj" dlls/ntdll/loader.c 2>&1)" || _res="error"
+            _out="$(python3 "$_inj" dlls/ntdll/loader.c 2>&1)" || _out="error"
+            printf '%s\n' "$_out"
+            _res="$(printf '%s\n' "$_out" | tail -n 1)"
             case "$_res" in
-              injected) echo "OK: imopara2 locale hook injected (proton: $PROTON_BRANCH)" ;;
-              already)  echo "OK: imopara2 locale hook already present (proton: $PROTON_BRANCH)" ;;
-              *)        echo "WARN: imopara2 injection skipped (proton: $PROTON_BRANCH): $_res" ;;
+              injected) echo "OK: imopara2 tolerance + virtual.c align guard injected (proton: $PROTON_BRANCH)" ;;
+              already)  echo "OK(already): imopara2 tolerance + virtual.c align guard present (proton: $PROTON_BRANCH)" ;;
+              *)        echo "WARN: imopara2/virtual.c injection skipped (proton: $PROTON_BRANCH): $_out" ;;
             esac
           fi
           echo "DWPROTON_TERMUX_STATUS=disabled" >> "$GITHUB_ENV"
@@ -1803,11 +1805,13 @@ jobs:
           # （含 proton-9.0），幂等且失败不影响构建。
           _inj="$GITHUB_WORKSPACE/patches/inject_imopara2.py"
           if [ -f "$_inj" ] && [ -f dlls/ntdll/loader.c ]; then
-            _res="$(python3 "$_inj" dlls/ntdll/loader.c 2>&1)" || _res="error"
+            _out="$(python3 "$_inj" dlls/ntdll/loader.c 2>&1)" || _out="error"
+            printf '%s\n' "$_out"
+            _res="$(printf '%s\n' "$_out" | tail -n 1)"
             case "$_res" in
-              injected) echo "OK: imopara2 locale hook injected ($WINE_BRANCH)" ;;
-              already)  echo "OK: imopara2 locale hook already present ($WINE_BRANCH)" ;;
-              *)        echo "WARN: imopara2 injection skipped ($WINE_BRANCH): $_res" ;;
+              injected) echo "OK: imopara2 tolerance + virtual.c align guard injected ($WINE_BRANCH)" ;;
+              already)  echo "OK(already): imopara2 tolerance + virtual.c align guard present ($WINE_BRANCH)" ;;
+              *)        echo "WARN: imopara2/virtual.c injection skipped ($WINE_BRANCH): $_out" ;;
             esac
           fi
           # DWProton 函数补丁（所有源码分支统一尝试，仅兼容者应用）
