@@ -484,10 +484,9 @@ jobs:
             esac
           fi
           # CPU topology from process affinity (as14725836/wine@643ba914)
-          # branch-agnostic injector: fills cpu_override from sched_getaffinity()
-          # when WINE_CPU_TOPOLOGY is unset; also adds the configure check on
-          # branches whose configure.ac lacks HAVE_SCHED_SETAFFINITY.
-          # Branches without the cpu_override infrastructure are safely skipped.
+          # branch-agnostic injector: applies the cpu_override path where available,
+          # and an equivalent legacy sysfs topology remapping on older Wine trees.
+          # It also adds the configure check where HAVE_SCHED_SETAFFINITY is absent.
           _inj="$GITHUB_WORKSPACE/patches/inject_cpu_topology_affinity.py"
           if [ -f "$_inj" ] && [ -f dlls/ntdll/unix/system.c ]; then
             _out="$(python3 "$_inj" "$PWD" 2>&1)" || _out="error"
@@ -496,7 +495,7 @@ jobs:
             case "$_res" in
               injected) echo "OK: CPU topology from affinity injected (proton: $PROTON_BRANCH)" ;;
               already)  echo "OK(already): CPU topology from affinity present (proton: $PROTON_BRANCH)" ;;
-              *)        echo "WARN: CPU topology affinity injection skipped (proton: $PROTON_BRANCH): $_out" ;;
+              *)        echo "ERROR: CPU topology affinity injection failed (proton: $PROTON_BRANCH): $_out" >&2; exit 1 ;;
             esac
           fi
           echo "DWPROTON_TERMUX_STATUS=disabled" >> "$GITHUB_ENV"
@@ -1831,10 +1830,9 @@ jobs:
             esac
           fi
           # CPU topology from process affinity (as14725836/wine@643ba914)
-          # branch-agnostic injector: fills cpu_override from sched_getaffinity()
-          # when WINE_CPU_TOPOLOGY is unset; also adds the configure check on
-          # branches whose configure.ac lacks HAVE_SCHED_SETAFFINITY.
-          # Branches without the cpu_override infrastructure are safely skipped.
+          # branch-agnostic injector: applies the cpu_override path where available,
+          # and an equivalent legacy sysfs topology remapping on older Wine trees.
+          # It also adds the configure check where HAVE_SCHED_SETAFFINITY is absent.
           _inj="$GITHUB_WORKSPACE/patches/inject_cpu_topology_affinity.py"
           if [ -f "$_inj" ] && [ -f dlls/ntdll/unix/system.c ]; then
             _out="$(python3 "$_inj" "$PWD" 2>&1)" || _out="error"
@@ -1843,7 +1841,7 @@ jobs:
             case "$_res" in
               injected) echo "OK: CPU topology from affinity injected ($WINE_BRANCH)" ;;
               already)  echo "OK(already): CPU topology from affinity present ($WINE_BRANCH)" ;;
-              *)        echo "WARN: CPU topology affinity injection skipped ($WINE_BRANCH): $_out" ;;
+              *)        echo "ERROR: CPU topology affinity injection failed ($WINE_BRANCH): $_out" >&2; exit 1 ;;
             esac
           fi
           # DWProton 函数补丁（所有源码分支统一尝试，仅兼容者应用）
