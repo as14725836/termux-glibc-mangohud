@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-import io,re,sys
-# 通用注入：把 process_attach 失败处理块改成 imopara2 容错版（幂等，容忍空行差异）
+import io,re,sys,os
+# 1) loader.c: process_attach failure -> imopara2 tolerate (idempotent, tolerant of blank lines)
 OLD = re.compile(
     r'(?P<ind>[ \t]*)MODULE_InitDLL\( wm, DLL_PROCESS_DETACH, lpReserved \);\s*\n'
     r'(?P=ind)call_ldr_notifications\( LDR_DLL_NOTIFICATION_REASON_UNLOADED, &wm->ldr \);\s*\n'
@@ -9,12 +9,10 @@ OLD = re.compile(
     r'(?P=ind)last_failed_modref = wm;\s*\n'
     r'(?P=ind)WARN\("Initialization of %s failed\\n", debugstr_w\(wm->ldr.BaseDllName.Buffer\)\);'
 )
-def inject(src):
-    if 'ignoring fatal init failure' in src:
-        return src, 'already'
+def inject_loader(src):
+    if 'ignoring fatal init failure' in src: return src, 'already'
     m = OLD.search(src)
-    if not m:
-        return src, 'no-match'
+    if not m: return src, 'no-match'
     ind = m.group('ind')
     new = (
         ind + '/*\n' +
@@ -43,10 +41,42 @@ def inject(src):
         ind + '}'
     )
     return src[:m.start()] + new + src[m.end():], 'injected'
+# 2) virtual.c: guard set_mem_area_state against unaligned size (39-bit/VMEM abort)
+ALIGN_MARK = 'termux_align_set_mem_area_state'
+ALIGN_OLD = ('static void set_mem_area_state( void *addr, SIZE_T size, enum area_state state )\n'
+             '{\n'
+             '    void *end = (char *)addr + size;\n'
+             '    unsigned int start_pos, end_pos;\n'
+             '\n'
+             '    assert( !((UINT_PTR)addr & granularity_mask) );\n'
+             '    assert( !(size & granularity_mask) );\n')
+ALIGN_NEW = ('static void set_mem_area_state( void *addr, SIZE_T size, enum area_state state )\n'
+             '{\n'
+             '    void *end;\n'
+             '    unsigned int start_pos, end_pos;\n'
+             '\n'
+             '    /* termux_align_set_mem_area_state: align down to 64K before assert */\n'
+             '    if (size & granularity_mask) { size &= ~granularity_mask; if (!size) return; }\n'
+             '    addr = (void *)((UINT_PTR)addr & ~granularity_mask);\n'
+             '\n'
+             '    assert( !((UINT_PTR)addr & granularity_mask) );\n'
+             '    assert( !(size & granularity_mask) );\n'
+             '    end = (char *)addr + size;\n')
+def inject_virtual_align(src):
+    if ALIGN_MARK in src: return src, 'already'
+    if ALIGN_OLD in src: return src.replace(ALIGN_OLD, ALIGN_NEW, 1), 'injected'
+    return src, 'no-match'
 if __name__ == '__main__':
     p=sys.argv[1]
     s=io.open(p,encoding='utf-8',errors='surrogateescape').read()
-    out,st=inject(s)
-    print(st)
-    if st=='injected':
-        io.open(p,'w',encoding='utf-8',errors='surrogateescape').write(out)
+    out,st=inject_loader(s)
+    print('loader:',st)
+    if st=='injected': io.open(p,'w',encoding='utf-8',errors='surrogateescape').write(out)
+    # virtual.c is at <root>/dlls/ntdll/unix/virtual.c; loader.c at <root>/dlls/ntdll/loader.c
+    vdir=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(p))))
+    vp=os.path.join(vdir,'dlls','ntdll','unix','virtual.c')
+    if os.path.isfile(vp):
+        vs=io.open(vp,encoding='utf-8',errors='surrogateescape').read()
+        vo,vs_st=inject_virtual_align(vs)
+        print('virtual:',vs_st)
+        if vs_st=='injected': io.open(vp,'w',encoding='utf-8',errors='surrogateescape').write(vo)
