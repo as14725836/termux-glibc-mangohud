@@ -62,10 +62,28 @@ ALIGN_NEW = ('static void set_mem_area_state( void *addr, SIZE_T size, enum area
              '    assert( !((UINT_PTR)addr & granularity_mask) );\n'
              '    assert( !(size & granularity_mask) );\n'
              '    end = (char *)addr + size;\n')
-def inject_virtual_align(src):
-    if ALIGN_MARK in src: return src, 'already'
-    if ALIGN_OLD in src: return src.replace(ALIGN_OLD, ALIGN_NEW, 1), 'injected'
+# 2b) virtual.c: guard anon_mmap_alloc against unaligned size (host_page_mask assertion)
+MMAP_MARK = 'termux_align_anon_mmap_alloc'
+MMAP_OLD = ('void *anon_mmap_alloc( size_t size, int prot )\n'
+            '{\n'
+            '    assert( !(size & host_page_mask) );\n')
+MMAP_NEW = ('void *anon_mmap_alloc( size_t size, int prot )\n'
+            '{\n'
+            '    /* termux_align_anon_mmap_alloc: round size up to host page before assert */\n'
+            '    if (size & host_page_mask) size = (size + host_page_mask) & ~host_page_mask;\n')
+def _align_one(src, mark, old, new):
+    if mark in src: return src, 'already'
+    if old in src: return src.replace(old, new, 1), 'injected'
     return src, 'no-match'
+
+def inject_virtual_align(src):
+    src, ast_ = _align_one(src, ALIGN_MARK, ALIGN_OLD, ALIGN_NEW)
+    src, mst  = _align_one(src, MMAP_MARK, MMAP_OLD, MMAP_NEW)
+    if 'injected' in (ast_, mst): state = 'injected'
+    elif mst == 'already': state = 'injected'   # anon_mmap_alloc guard present: success
+    elif ast_ == 'already': state = 'already'
+    else: state = 'no-match'
+    return src, state
 if __name__ == '__main__':
     p=sys.argv[1]
     s=io.open(p,encoding='utf-8',errors='surrogateescape').read()
