@@ -3721,6 +3721,3 @@ jobs:
             ${{ github.workspace }}/checksums.txt
             ${{ github.workspace }}/wine-package/BUILD_INFO.txt
             ${{ github.workspace }}/wine-package/RUNTIME_DEPS.txt
-
-        env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
