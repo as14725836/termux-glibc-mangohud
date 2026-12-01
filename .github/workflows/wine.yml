@@ -1892,7 +1892,10 @@ jobs:
           FILE_PARSER="dlls/winegstreamer/wg_parser.c"
           FILE_UNIXLIB="dlls/winegstreamer/unixlib.c"
 
-          test -f "${FILE_PARSER}" || { echo "缺少 ${FILE_PARSER}"; exit 1; }
+          if [ ! -f "${FILE_PARSER}" ]; then
+            echo "WARN: 没有 ${FILE_PARSER}，跳过 winegstreamer task pool 兜底 + 诊断打点"
+            exit 0
+          fi
 
           apt-get install -y --no-install-recommends perl >/dev/null 2>&1 || true
 
