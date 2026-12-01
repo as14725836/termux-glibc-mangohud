@@ -3695,6 +3695,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
+          token: ${{ secrets.RELEASE_TOKEN }}
           tag_name: ${{ env.BUILD_NAME }}
           name: ${{ env.BUILD_NAME }}
           target_commitish: ${{ github.sha }}
