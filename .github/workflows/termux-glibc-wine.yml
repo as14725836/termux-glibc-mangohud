@@ -2252,6 +2252,161 @@ jobs:
           grep -q 'android: clamp pixel format' dlls/winex11.drv/opengl.c || echo "  glx-clamp: WARN not injected, skipped for this source"
           echo "  glx-clamp: OK"
 
+      - name: 修复 Zink 内部上下文 flags（Wine > 11.18）
+        if: ${{ (github.event.inputs.wine_branch || 'staging') == 'staging' || github.event.inputs.wine_branch == 'staging-tkg' }}
+        shell: bash
+        env:
+          WINE_BRANCH: ${{ github.event.inputs.wine_branch || 'staging' }}
+        run: |
+          set -euo pipefail
+          
+          # Read the raw branch again: shell exports do not persist between steps.
+          case "$WINE_BRANCH" in
+            staging|staging-tkg) ;;
+            *) echo "Zink flags fix: skip branch $WINE_BRANCH"; exit 0 ;;
+          esac
+          
+          # This absolute path is saved after source preparation for every branch.
+          source_marker=/tmp/wine_srcdir.txt
+          [[ -s "$source_marker" ]] || { echo "Zink flags fix: source marker missing"; exit 1; }
+          WINE_SRCDIR="$(cat "$source_marker")"
+          [[ "$WINE_SRCDIR" = /* && -d "$WINE_SRCDIR" ]] || { echo "Zink flags fix: invalid source directory"; exit 1; }
+          cd "$WINE_SRCDIR"
+          
+          python3 - <<'PY_ZINK_FIX'
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import tempfile
+          
+          source = Path.cwd()
+          raw_version = (source / "VERSION").read_text(encoding="utf-8").strip()
+          match = re.fullmatch(
+              r"Wine version ([0-9]+\.[0-9]+(?:\.[0-9]+)*)(?:[-+][0-9A-Za-z][0-9A-Za-z.+_-]*)?",
+              raw_version,
+          )
+          if not match:
+              raise SystemExit(f"Zink flags fix: unrecognized source VERSION: {raw_version!r}")
+          version = list(map(int, match.group(1).split(".")))
+          while version and version[-1] == 0:
+              version.pop()
+          if tuple(version) <= (11, 18):
+              print(f"Zink flags fix: skip {raw_version} (requires > 11.18)")
+              raise SystemExit(0)
+          if not (source / "dlls/win32u/opengl.c").is_file():
+              raise SystemExit("Zink flags fix: dlls/win32u/opengl.c is missing")
+          print(f"Zink flags fix: branch={os.environ['WINE_BRANCH']}, {raw_version}", flush=True)
+          
+          # Select by exact source applicability, not a guessed version boundary.
+          patches = [
+              ("legacy", r"""Subject: [PATCH] win32u: Translate queried GL flags before internal context creation
+          
+          Initialized OpenGL 3+ contexts cache GL_CONTEXT_FLAGS in attrs.flags.
+          These are not WGL creation flags: DEBUG and FORWARD_COMPATIBLE are
+          reversed, while the NO_ERROR bit would request RESET_ISOLATION.
+          
+          Translate a local copy before creating an internal thread context.
+          Keep the cached query flags and the independent no_error sharing choice
+          unchanged. Preserve uninitialized and pre-3.0 creation attributes.
+          
+          Base: Wine 11.19 (455e3509b98a6919fd4ad1def4803e08c41c03b2).
+          
+          diff --git a/dlls/win32u/opengl.c b/dlls/win32u/opengl.c
+          --- a/dlls/win32u/opengl.c
+          +++ b/dlls/win32u/opengl.c
+          @@ -513,5 +513,19 @@
+           static BOOL make_thread_context_current( struct opengl_context *root, struct opengl_drawable *drawable )
+           {
+          -    return make_internal_context_current( get_thread_context( root ? root->attrs : core_attrs ), drawable );
+          +    struct opengl_context_attrs attrs = root ? root->attrs : core_attrs;
+          +
+          +    /* Initialized GL 3+ roots contain GL query flags, not WGL creation flags. */
+          +    if (root && root->initialized && attrs.major >= 3)
+          +    {
+          +        attrs.flags = 0;
+          +        if (root->attrs.flags & GL_CONTEXT_FLAG_DEBUG_BIT)
+          +            attrs.flags |= WGL_CONTEXT_DEBUG_BIT_ARB;
+          +        if (root->attrs.flags & GL_CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT)
+          +            attrs.flags |= WGL_CONTEXT_FORWARD_COMPATIBLE_BIT_ARB;
+          +        if (root->attrs.flags & GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT_ARB)
+          +            attrs.flags |= WGL_CONTEXT_ROBUST_ACCESS_BIT_ARB;
+          +    }
+          +
+          +    return make_internal_context_current( get_thread_context( attrs ), drawable );
+           }
+           
+          """),
+              ("thread-helper", r"""Subject: [PATCH] win32u: Translate queried GL flags in the thread-context helper
+          
+          Equivalent of the Wine 11.19 fix after attrs copying moved into get_thread_context.
+          Convert only the local copy, before the fallback root assignment.
+          Leave cached query flags and the independent no_error attribute untouched.
+          Base: wine-tkg 11.23 (749b1b32bd17a2acf53f08cd189f0ddea7ae6dfa).
+          
+          diff --git a/dlls/win32u/opengl.c b/dlls/win32u/opengl.c
+          --- a/dlls/win32u/opengl.c
+          +++ b/dlls/win32u/opengl.c
+          @@ -459,12 +459,24 @@
+           static struct opengl_context *get_thread_context( struct opengl_context *root, struct opengl_drawable *drawable )
+           {
+               struct opengl_context_attrs attrs = root ? root->attrs : core_attrs;
+               struct opengl_thread_data *data = get_opengl_thread_data();
+               struct opengl_context **context;
+           
+          +    /* Initialized GL 3+ roots contain GL query flags, not WGL creation flags. */
+          +    if (root && root->initialized && attrs.major >= 3)
+          +    {
+          +        attrs.flags = 0;
+          +        if (root->attrs.flags & GL_CONTEXT_FLAG_DEBUG_BIT)
+          +            attrs.flags |= WGL_CONTEXT_DEBUG_BIT_ARB;
+          +        if (root->attrs.flags & GL_CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT)
+          +            attrs.flags |= WGL_CONTEXT_FORWARD_COMPATIBLE_BIT_ARB;
+          +        if (root->attrs.flags & GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT_ARB)
+          +            attrs.flags |= WGL_CONTEXT_ROBUST_ACCESS_BIT_ARB;
+          +    }
+          +
+               if (!root && !(root = get_root_context( attrs ))) return NULL;
+           
+               if (attrs.profile & WGL_CONTEXT_COMPATIBILITY_PROFILE_BIT_ARB && driver_funcs->broken_sharing) context = &data->compat_context;
+               else if (attrs.no_error) context = &data->noerror_context;
+               else context = &data->core_context;
+           
+          """),
+          ]
+          failures = []
+          with tempfile.TemporaryDirectory(prefix="wine-zink-context-flags-") as temporary:
+              for name, text in patches:
+                  patch_file = Path(temporary) / f"{name}.patch"
+                  patch_file.write_text(text, encoding="utf-8")
+                  common = ["patch", "--batch", "--fuzz=0", "--no-backup-if-mismatch", "-p1", "--input", str(patch_file)]
+                  forward = subprocess.run(
+                      common + ["--dry-run", "--forward"],
+                      text=True, capture_output=True, check=False,
+                  )
+                  if forward.returncode == 0:
+                      subprocess.run(common + ["--forward"], check=True)
+                      subprocess.run(common + ["--dry-run", "--reverse", "--force"], check=True)
+                      print(f"Zink flags fix: applied {name}; reverse verification passed", flush=True)
+                      break
+                  reverse = subprocess.run(
+                      common + ["--dry-run", "--reverse", "--force"],
+                      text=True, capture_output=True, check=False,
+                  )
+                  if reverse.returncode == 0:
+                      print(f"Zink flags fix: {name} already applied; skip", flush=True)
+                      break
+                  failures.append(
+                      f"[{name}] forward:\n{forward.stdout}{forward.stderr}"
+                      f"[{name}] reverse:\n{reverse.stdout}{reverse.stderr}"
+                  )
+              else:
+                  raise SystemExit(
+                      "Zink flags fix: no supported patch matches; aborting before configure.\n"
+                      + "\n".join(failures)
+                  )
+          PY_ZINK_FIX
+
       - name: 配置并编译 Wine WOW64
         run: |
 
