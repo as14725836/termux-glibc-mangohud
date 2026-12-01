@@ -323,6 +323,8 @@ jobs:
             libpulse-dev:arm64 \
             libgstreamer1.0-dev:arm64 \
             libgstreamer-plugins-base1.0-dev:arm64 \
+            libswscale-dev:arm64 \
+            libswresample-dev:arm64 \
             libgnutls28-dev:arm64 \
             libgcrypt20-dev:arm64 \
             dpkg-dev \
