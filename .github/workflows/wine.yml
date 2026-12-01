@@ -3571,9 +3571,15 @@ jobs:
               echo
             done
             echo "=== winegstreamer.so 需要的宿主 GStreamer 库（必须全部存在）==="
-            readelf -dW wine-package/wine/lib/wine/aarch64-unix/winegstreamer.so 2>/dev/null \
-              | sed -n 's/.*\[\(libgst.*\)\]/  \1/p' \
-              | sort -u
+            GST_SO="wine-package/wine/lib/wine/aarch64-unix/winegstreamer.so"
+            if [ -f "$GST_SO" ]; then
+              readelf -dW "$GST_SO" 2>/dev/null \
+                | sed -n 's/.*\[\(libgst.*\)\]/  \1/p' \
+                | sort -u \
+                || true
+            else
+              echo "  (WARN: $GST_SO 不存在，旧 Wine 9.0 可能使用 Windows 侧 winegstreamer.dll/drv 或动态加载)"
+            fi
             echo
           } > wine-package/RUNTIME_DEPS.txt
 
