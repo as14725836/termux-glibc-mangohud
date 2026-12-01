@@ -1189,6 +1189,7 @@ jobs:
           github.event.inputs.build_type == 'proton'
 
         with:
+          token: ${{ secrets.RELEASE_TOKEN }}
 
           tag_name: ${{ env.PROTON_RELEASE_TAG }}
           target_commitish: ${{ github.sha }}
@@ -3106,6 +3107,7 @@ jobs:
           github.event.inputs.build_type == 'wine-wow64'
 
         with:
+          token: ${{ secrets.RELEASE_TOKEN }}
 
           tag_name: wine-${{ env.SAFE_WINE_BRANCH || github.event.inputs.wine_branch || 'staging' }}-${{ env.SAFE_WINE_VERSION || github.event.inputs.wine_version || 'latest' }}-wow64
 
