@@ -638,6 +638,10 @@ jobs:
           # dlls/evr/sample.c 用 D3DPOOL_DEFAULT 建 I420/NV12 表面失败（D3DERR_INVALIDCALL），
           # 输出节点加不进会话。脚本改为 DEFAULT -> SYSTEMMEM -> 2D 缓冲逐级回退，幂等。
           python3 "${GITHUB_WORKSPACE}/patches/wow64/fix_evr_mf_samples.py" .. || echo "WARN: evr-mf-samples inject"
+          # MF EVR mixer：I420/YV12 样例没有 IDirect3DSurface9（2D 缓冲的 GetService 返回
+          # E_NOTIMPL），mixer 取不到源表面，实际仍然是黑屏有声。这里加 CPU I420->RGB32
+          # 回退，把 2D 缓冲转成 SYSTEMMEM 的 X8R8G8B8 表面再交给 StretchRect，幂等。
+          python3 "${GITHUB_WORKSPACE}/patches/wow64/fix_evr_mf_mixer_cpu.py" .. || echo "WARN: evr-mf-mixer-cpu inject"
           # MediaFoundation byte stream handler：默认优先 GStreamer（上游行为）。
           # 兼容 Proton(return FALSE) / 上游(return TRUE) / dwproton(PROTON_MEDIA_FORCE_GST) 三种树；
           # 已有 return TRUE 或已注入 WINE_USE_DMO 则自动跳过。
@@ -2429,6 +2433,7 @@ jobs:
           python3 -B -m unittest discover -s "${GITHUB_WORKSPACE}/patches/tests" -p 'test_wine_evr_fixes.py' -v
           python3 -B -m unittest discover -s "${GITHUB_WORKSPACE}/patches/tests" -p 'test_wine_evr_dxva2.py' -v
           python3 -B -m unittest discover -s "${GITHUB_WORKSPACE}/patches/tests" -p 'test_wine_evr_mf_samples.py' -v
+          python3 -B -m unittest discover -s "${GITHUB_WORKSPACE}/patches/tests" -p 'test_wine_evr_mf_mixer_cpu.py' -v
           [[ -s /tmp/wine_srcdir.txt ]] || { echo "Wine source marker missing"; exit 1; }
           WINE_SRCDIR="$(cat /tmp/wine_srcdir.txt)"
           [[ "$WINE_SRCDIR" = /* && -d "$WINE_SRCDIR" ]] || { echo "Invalid Wine source directory"; exit 1; }
@@ -2710,6 +2715,10 @@ jobs:
           # dlls/evr/sample.c 用 D3DPOOL_DEFAULT 建 I420/NV12 表面失败（D3DERR_INVALIDCALL），
           # 输出节点加不进会话。脚本改为 DEFAULT -> SYSTEMMEM -> 2D 缓冲逐级回退，幂等。
           python3 "${GITHUB_WORKSPACE}/patches/wow64/fix_evr_mf_samples.py" .. || echo "WARN: evr-mf-samples inject"
+          # MF EVR mixer：I420/YV12 样例没有 IDirect3DSurface9（2D 缓冲的 GetService 返回
+          # E_NOTIMPL），mixer 取不到源表面，实际仍然是黑屏有声。这里加 CPU I420->RGB32
+          # 回退，把 2D 缓冲转成 SYSTEMMEM 的 X8R8G8B8 表面再交给 StretchRect，幂等。
+          python3 "${GITHUB_WORKSPACE}/patches/wow64/fix_evr_mf_mixer_cpu.py" .. || echo "WARN: evr-mf-mixer-cpu inject"
           # MediaFoundation byte stream handler：默认优先 GStreamer（上游行为）。
           # 兼容 Proton(return FALSE) / 上游(return TRUE) / dwproton(PROTON_MEDIA_FORCE_GST) 三种树；
           # 已有 return TRUE 或已注入 WINE_USE_DMO 则自动跳过。

@@ -117,3 +117,53 @@ warn:mfplat:session_collect_nodes Failed to add node 1.
 3. 仍失败才用 `MFCreate2DMediaBuffer` 系统内存缓冲，保证会话能建起来。
 
 排查时看 `termux_evr_mf_samples:` 开头的 WARN，能直接判断当前走的是哪一级回退。
+
+## MF EVR mixer 平面 YUV 兜底（`patches/wow64/fix_evr_mf_mixer_cpu.py`）
+
+`fix_evr_mf_samples.py` 让样例能创建之后，同一款游戏仍然黑屏有声，日志把失败点推到 mixer：
+
+```
+warn:evr:video_mixer_render Failed to get source surface for stream 0, hr 0x80004001.
+warn:evr:video_presenter_process_input Failed to allocate a sample, hr 0xc00d4a3e.
+warn:evr:video_presenter_schedule_sample Streaming thread hasn't been started.
+```
+
+原因链：
+
+1. `I420`（`0x30323449`）在 wined3d 里连 `D3DPOOL_SYSTEMMEM` 都建不出表面，
+   样例最终退化为 `MFCreate2DMediaBuffer` 的内存缓冲；
+2. mixer 的 `video_mixer_get_sample_surface()` 走
+   `IMFMediaBuffer -> IMFGetService(MR_BUFFER_SERVICE) -> IDirect3DSurface9`，
+   2D 内存缓冲的 `GetService()` 直接 `return E_NOTIMPL`（`0x80004001`）；
+3. mixer 拿不到源表面就 `break`，presenter 永远没有可呈现帧 ⇒ 黑屏有声。
+
+注入内容（`dlls/evr/mixer.c`）：
+
+1. `struct input_stream` 增加 `termux_cpu_surface` / 宽 / 高 缓存字段；
+2. 新增 `termux_mixer_yuv_to_rgb32()`：BT.601 有限范围整数 YUV→RGB32；
+3. 新增 `video_mixer_termux_cpu_surface()`：`IMF2DBuffer::Lock2D` 取 I420/YV12 平面，
+   转进缓存的 `X8R8G8B8` 离屏表面后当作源表面返回；
+4. `video_mixer_render()` 在 `GetSampleSurface` 失败时先走 CPU 回退，仍失败才 `break`；
+5. `video_mixer_clear_types()` 释放缓存表面。
+
+关键细节：转换表面必须是 `D3DPOOL_DEFAULT`。`d3d9_device_CreateOffscreenPlainSurface()`
+会给离屏表面追加 `WINED3D_RESOURCE_ACCESS_MAP_R|MAP_W`，所以 DEFAULT 也能 `LockRect` 写入；
+而 `d3d9_device_StretchRect()` 明确拒绝带 CPU 访问标志的 SYSTEMMEM 表面
+（`Source resource is not in DEFAULT pool.`），用 SYSTEMMEM 会在 blit 阶段再次失败。
+
+Wine 的 `IDirectXVideoProcessor::VideoProcessBlt` 只是 `StretchRect`（不做色彩空间转换），
+而 `fix_evr_dxva2.py` 注入的 CPU 转换只对「源是 D3D 表面」的 YUV 生效，
+对 2D 内存缓冲完全不起作用 —— 这就是必须在本层做转换的原因。
+源表面变成 RGB32 之后，`video_processor_convert_copy()` 返回 `E_NOTIMPL`，
+自然落回 `StretchRect`（RGB32→RGB32，缩放也由它完成）。
+
+排查命令：
+
+```
+grep -F 'termux_evr_mf_mixer_cpu' winebug_log.txt | head
+grep -F 'using CPU-converted RGB32 surface' winebug_log.txt | wc -l
+```
+
+看到 `using CPU-converted RGB32 surface for stream 0` 说明 CPU 回退已接管；
+看到 `failed to create 1920x1080 RGB32 surface` 说明连 RGB32 离屏表面都建不出来，
+需要继续查 wined3d 设备状态。

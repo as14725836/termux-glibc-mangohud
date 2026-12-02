@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+termux-glibc wine: MF EVR mixer 支持平面 YUV 样例（CPU 转 RGB32，幂等锚点注入）
+
+现象：MF 会话 + ASF/WMV 游戏黑屏有声音，第一轮补丁（fix_evr_mf_samples.py）生效后
+样例创建不再失败，但失败点后移到 mixer：
+
+  warn:evr:video_mixer_render Failed to get source surface for stream 0, hr 0x80004001.
+  warn:evr:video_presenter_process_input Failed to allocate a sample, hr 0xc00d4a3e.
+
+原因：D3DPOOL_DEFAULT / D3DPOOL_SYSTEMMEM 都无法为 I420(0x30323449) 创建 D3D 表面，
+样例最终退化为 MFCreate2DMediaBuffer 的 2D 内存缓冲；而 mixer 的
+video_mixer_get_sample_surface() 通过 IMFGetService(MR_BUFFER_SERVICE) 取
+IDirect3DSurface9，2D 内存缓冲的 GetService 直接返回 E_NOTIMPL(0x80004001)，
+于是 mixer 拿不到源表面，presenter 也就一直拿不到可呈现的帧 —— 结果就是黑屏有声。
+
+另外 Wine 的 IDirectXVideoProcessor::VideoProcessBlt 实现只是 StretchRect，
+不做格式转换；所以只要源表面是 RGB32(X8R8G8B8)，StretchRect 到 RGB32 渲染目标即可
+正常出图（缩放也由 StretchRect 完成）。
+
+改动（dlls/evr/mixer.c）：
+  1) struct input_stream 增加 termux_cpu_surface / 宽 / 高 缓存字段；
+  2) 新增 CPU 转换 helper：把 I420/YV12 的 2D 内存缓冲转成 X8R8G8B8 离屏表面
+     （YUV->RGB32 用 BT.601 有限范围整数运算），并按尺寸缓存复用表面。
+     注意表面必须是 D3DPOOL_DEFAULT：d3d9 的 CreateOffscreenPlainSurface 会给它加
+     MAP_R|MAP_W（可以 LockRect 写入），而 StretchRect 会拒绝带 CPU 访问标志的
+     SYSTEMMEM 表面；用 SYSTEMMEM 会导致 blit 阶段再次失败；
+  3) video_mixer_render() 在 GetSourceSurface 失败时先尝试 CPU 回退，再决定 break；
+  4) video_mixer_clear_types() 释放缓存的 CPU 表面。
+日志标记：termux_evr_mf_mixer_cpu，可用 grep 直接确认是否走到 CPU 回退。
+
+用法: python3 fix_evr_mf_mixer_cpu.py <wine-source-root>
+"""
+import os
+import sys
+
+MARK = "termux_evr_mf_mixer_cpu"
+TARGET = "dlls/evr/mixer.c"
+
+STRUCT_ANCHOR = """    IMFSample *sample;
+    unsigned int sample_requested : 1;
+};"""
+
+STRUCT_NEW = """    IMFSample *sample;
+    unsigned int sample_requested : 1;
+
+    /* @@MARK@@: cached RGB32 surface for CPU-converted planar YUV samples. */
+    IDirect3DSurface9 *termux_cpu_surface;
+    UINT termux_cpu_width, termux_cpu_height;
+};"""
+
+RENDER_ANCHOR = "static void video_mixer_render(struct video_mixer *mixer, IDirect3DSurface9 *rt)"
+
+HELPER = """/* @@MARK@@: planar YUV samples (I420/YV12) cannot be exposed as IDirect3DSurface9, so the
+ * mixer's StretchRect path fails with E_NOTIMPL and the video stays black. Convert such
+ * samples into an RGB32 system-memory surface on the CPU and let StretchRect do the rest. */
+static void termux_mixer_yuv_to_rgb32(BYTE *dst, UINT dst_pitch, const BYTE *y_plane,
+        const BYTE *u_plane, const BYTE *v_plane, UINT width, UINT height,
+        UINT y_pitch, UINT uv_pitch)
+{
+    UINT x, y;
+
+    for (y = 0; y < height; ++y)
+    {
+        const BYTE *ys = y_plane + y * y_pitch;
+        const BYTE *us = u_plane + (y / 2) * uv_pitch;
+        const BYTE *vs = v_plane + (y / 2) * uv_pitch;
+        DWORD *dst_row = (DWORD *)(dst + y * dst_pitch);
+
+        for (x = 0; x < width; ++x)
+        {
+            int luma = (int)ys[x] - 16;
+            int u = (int)us[x / 2] - 128;
+            int v = (int)vs[x / 2] - 128;
+            int r = (298 * luma + 409 * v + 128) >> 8;
+            int g = (298 * luma - 100 * u - 208 * v + 128) >> 8;
+            int b = (298 * luma + 516 * u + 128) >> 8;
+
+            if (r < 0) r = 0; else if (r > 255) r = 255;
+            if (g < 0) g = 0; else if (g > 255) g = 255;
+            if (b < 0) b = 0; else if (b > 255) b = 255;
+            dst_row[x] = (r << 16) | (g << 8) | b;
+        }
+    }
+}
+
+static HRESULT video_mixer_termux_cpu_surface(struct video_mixer *mixer, struct input_stream *stream,
+        IDirect3DSurface9 **surface)
+{
+    IMFMediaBuffer *buffer = NULL;
+    IMF2DBuffer *buffer_2d = NULL;
+    IDirect3DDevice9 *device = NULL;
+    D3DLOCKED_RECT locked_rect;
+    GUID subtype;
+    DWORD fourcc;
+    UINT width = 0, height = 0;
+    UINT64 frame_size;
+    BYTE *data = NULL;
+    LONG pitch = 0;
+    HRESULT hr;
+
+    *surface = NULL;
+
+    if (!stream->media_type || !stream->sample)
+        return E_FAIL;
+    if (FAILED(hr = IMFMediaType_GetGUID(stream->media_type, &MF_MT_SUBTYPE, &subtype)))
+        return hr;
+    fourcc = subtype.Data1;
+    if (fourcc != MAKEFOURCC('I','4','2','0') && fourcc != MAKEFOURCC('Y','V','1','2'))
+        return E_FAIL;
+    if (FAILED(hr = IMFMediaType_GetUINT64(stream->media_type, &MF_MT_FRAME_SIZE, &frame_size)))
+        return hr;
+    width = frame_size >> 32;
+    height = frame_size;
+    if (!width || !height)
+        return E_FAIL;
+
+    if (FAILED(hr = IMFSample_GetBufferByIndex(stream->sample, 0, &buffer)))
+        return hr;
+    hr = IMFMediaBuffer_QueryInterface(buffer, &IID_IMF2DBuffer, (void **)&buffer_2d);
+    IMFMediaBuffer_Release(buffer);
+    if (FAILED(hr))
+        return hr;
+
+    if (FAILED(hr = video_mixer_get_d3d_device(mixer, &device)))
+    {
+        IMF2DBuffer_Release(buffer_2d);
+        return hr;
+    }
+    if (FAILED(hr = IMF2DBuffer_Lock2D(buffer_2d, &data, &pitch)))
+    {
+        IMF2DBuffer_Release(buffer_2d);
+        IDirect3DDeviceManager9_UnlockDevice(mixer->device_manager, mixer->device_handle, FALSE);
+        return hr;
+    }
+
+    if (!stream->termux_cpu_surface || stream->termux_cpu_width != width
+            || stream->termux_cpu_height != height)
+    {
+        if (stream->termux_cpu_surface)
+            IDirect3DSurface9_Release(stream->termux_cpu_surface);
+        stream->termux_cpu_surface = NULL;
+        stream->termux_cpu_width = stream->termux_cpu_height = 0;
+
+        /* D3DPOOL_DEFAULT 的离屏表面在 d3d9 里额外拿到 MAP_R|MAP_W，可以 LockRect；
+         * 而 SYSTEMMEM 表面会被 StretchRect 直接拒绝（Source resource is not in DEFAULT pool）。 */
+        if (FAILED(hr = IDirect3DDevice9_CreateOffscreenPlainSurface(device, width, height,
+                D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &stream->termux_cpu_surface, NULL)))
+        {
+            WARN("@@MARK@@: failed to create %ux%u RGB32 surface, hr %#lx.\\n", width, height, hr);
+            goto done;
+        }
+        stream->termux_cpu_width = width;
+        stream->termux_cpu_height = height;
+    }
+
+    if (FAILED(hr = IDirect3DSurface9_LockRect(stream->termux_cpu_surface, &locked_rect, NULL, 0)))
+        goto done;
+
+    if (fourcc == MAKEFOURCC('I','4','2','0'))
+        termux_mixer_yuv_to_rgb32(locked_rect.pBits, locked_rect.Pitch, data,
+                data + pitch * height, data + pitch * height + (pitch / 2) * (height / 2),
+                width, height, pitch, pitch / 2);
+    else
+        termux_mixer_yuv_to_rgb32(locked_rect.pBits, locked_rect.Pitch, data,
+                data + pitch * height + (pitch / 2) * (height / 2), data + pitch * height,
+                width, height, pitch, pitch / 2);
+
+    IDirect3DSurface9_UnlockRect(stream->termux_cpu_surface);
+    IDirect3DSurface9_AddRef(stream->termux_cpu_surface);
+    *surface = stream->termux_cpu_surface;
+    hr = S_OK;
+
+done:
+    IMF2DBuffer_Unlock2D(buffer_2d);
+    IMF2DBuffer_Release(buffer_2d);
+    IDirect3DDeviceManager9_UnlockDevice(mixer->device_manager, mixer->device_handle, FALSE);
+    return hr;
+}
+
+"""
+
+RENDER_ANCHOR_BLOCK = """        if (FAILED(hr = video_mixer_get_sample_surface(stream->sample, &surface)))
+        {
+            WARN("Failed to get source surface for stream %u, hr %#lx.\\n", i, hr);
+            break;
+        }"""
+
+RENDER_NEW_BLOCK = """        if (FAILED(hr = video_mixer_get_sample_surface(stream->sample, &surface)))
+        {
+            HRESULT termux_hr;
+
+            /* @@MARK@@: 2D memory buffers have no IDirect3DSurface9; convert on CPU. */
+            termux_hr = video_mixer_termux_cpu_surface(mixer, stream, &surface);
+            if (FAILED(termux_hr))
+            {
+                WARN("Failed to get source surface for stream %u, hr %#lx (cpu fallback hr %#lx).\\n",
+                        i, hr, termux_hr);
+                break;
+            }
+            WARN("@@MARK@@: using CPU-converted RGB32 surface for stream %u.\\n", i);
+            hr = S_OK;
+        }"""
+
+CLEAR_ANCHOR = """        if (mixer->inputs[i].media_type)
+            IMFMediaType_Release(mixer->inputs[i].media_type);
+        mixer->inputs[i].media_type = NULL;"""
+
+CLEAR_NEW = """        if (mixer->inputs[i].media_type)
+            IMFMediaType_Release(mixer->inputs[i].media_type);
+        mixer->inputs[i].media_type = NULL;
+        /* @@MARK@@: release cached CPU-converted surface. */
+        if (mixer->inputs[i].termux_cpu_surface)
+            IDirect3DSurface9_Release(mixer->inputs[i].termux_cpu_surface);
+        mixer->inputs[i].termux_cpu_surface = NULL;
+        mixer->inputs[i].termux_cpu_width = mixer->inputs[i].termux_cpu_height = 0;"""
+
+
+def log(msg):
+    print("[evr-mf-mixer-cpu] %s" % msg)
+
+
+def read_file(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="surrogateescape") as fp:
+            return fp.read()
+    except OSError:
+        return None
+
+
+def write_file(path, text):
+    with open(path, "w", encoding="utf-8", errors="surrogateescape") as fp:
+        fp.write(text)
+
+
+def patch_mixer_c(root):
+    path = os.path.join(root, TARGET)
+    text = read_file(path)
+    if text is None:
+        return "missing %s" % TARGET
+    if MARK in text:
+        return "already patched"
+
+    if text.count(STRUCT_ANCHOR) != 1:
+        return "anchor-miss (input_stream)"
+    text = text.replace(STRUCT_ANCHOR, STRUCT_NEW.replace("@@MARK@@", MARK), 1)
+
+    if text.count(RENDER_ANCHOR) != 1:
+        return "anchor-miss (video_mixer_render)"
+    text = text.replace(RENDER_ANCHOR,
+            HELPER.replace("@@MARK@@", MARK) + RENDER_ANCHOR, 1)
+
+    if text.count(RENDER_ANCHOR_BLOCK) != 1:
+        return "anchor-miss (get_sample_surface)"
+    text = text.replace(RENDER_ANCHOR_BLOCK, RENDER_NEW_BLOCK.replace("@@MARK@@", MARK), 1)
+
+    if text.count(CLEAR_ANCHOR) != 1:
+        return "anchor-miss (clear_types)"
+    text = text.replace(CLEAR_ANCHOR, CLEAR_NEW.replace("@@MARK@@", MARK), 1)
+
+    write_file(path, text)
+    return "patched"
+
+
+def main():
+    root = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
+    if not os.path.isdir(os.path.join(root, "dlls")):
+        log("WARN: %s 不像 wine 源码根目录，跳过" % root)
+        return 0
+    try:
+        result = patch_mixer_c(root)
+    except Exception as exc:  # 任何异常都不阻断构建
+        result = "ERROR %s" % exc
+    log("%-22s %s" % (TARGET, result))
+    if result.startswith("ERROR"):
+        log("WARN: 有异常，但不阻断构建（保持上游行为）")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
