@@ -2418,6 +2418,16 @@ jobs:
           [[ "$WINE_SRCDIR" = /* && -d "$WINE_SRCDIR" ]] || { echo "Invalid Wine source directory"; exit 1; }
           python3 -B "${GITHUB_WORKSPACE}/patches/apply_wine_opengl_fixes.py" "$WINE_SRCDIR"
 
+      - name: 修复 Wine 11.18+ EVR 视频输入格式
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s "${GITHUB_WORKSPACE}/patches/tests" -p 'test_wine_evr_fixes.py' -v
+          [[ -s /tmp/wine_srcdir.txt ]] || { echo "Wine source marker missing"; exit 1; }
+          WINE_SRCDIR="$(cat /tmp/wine_srcdir.txt)"
+          [[ "$WINE_SRCDIR" = /* && -d "$WINE_SRCDIR" ]] || { echo "Invalid Wine source directory"; exit 1; }
+          python3 -B "${GITHUB_WORKSPACE}/patches/apply_wine_evr_fixes.py" "$WINE_SRCDIR"
+
       - name: 配置并编译 Wine WOW64
         run: |
 
