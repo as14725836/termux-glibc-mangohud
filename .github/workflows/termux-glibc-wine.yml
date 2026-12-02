@@ -2408,7 +2408,7 @@ jobs:
                   )
           PY_ZINK_FIX
 
-      - name: 修复 Wine 11.23 OpenGL 交换链回退上下文
+      - name: 修复 Wine 11.23 OpenGL flags 与交换链上下文
         shell: bash
         run: |
           set -euo pipefail

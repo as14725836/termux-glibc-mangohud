@@ -1,0 +1,31 @@
+Subject: [PATCH] win32u: Translate cached GL flags for Wine 11.23 internal contexts
+
+GL_CONTEXT_FLAGS and WGL_CONTEXT_FLAGS_ARB use different bit assignments.
+In particular the queried NO_ERROR bit 0x8 is RESET_ISOLATION in WGL.
+Convert the local creation flags without changing cached query flags or
+the separate no_error attribute. Apply to every 11.23 WoW64 source branch.
+
+Generated-by: LLM
+
+--- a/dlls/win32u/opengl.c
++++ b/dlls/win32u/opengl.c
+@@ -461,7 +461,19 @@
+     struct opengl_context_attrs attrs = root ? root->attrs : core_attrs;
+     struct opengl_thread_data *data = get_opengl_thread_data();
+     struct opengl_context **context;
++
++    /* Initialized GL 3+ roots contain GL query flags, not WGL creation flags. */
++    if (root && root->initialized && attrs.major >= 3)
++    {
++        attrs.flags = 0;
++        if (root->attrs.flags & GL_CONTEXT_FLAG_DEBUG_BIT)
++            attrs.flags |= WGL_CONTEXT_DEBUG_BIT_ARB;
++        if (root->attrs.flags & GL_CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT)
++            attrs.flags |= WGL_CONTEXT_FORWARD_COMPATIBLE_BIT_ARB;
++        if (root->attrs.flags & GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT_ARB)
++            attrs.flags |= WGL_CONTEXT_ROBUST_ACCESS_BIT_ARB;
++    }
+
+     if (!root && !(root = get_root_context( attrs ))) return NULL;
+
+     if (attrs.profile & WGL_CONTEXT_COMPATIBILITY_PROFILE_BIT_ARB && driver_funcs->broken_sharing) context = &data->compat_context;

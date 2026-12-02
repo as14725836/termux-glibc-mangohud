@@ -6,6 +6,8 @@ import re
 import subprocess
 
 PATCH = Path(__file__).resolve().with_name("wine-11.23-opengl-swapchain-context.patch")
+FLAGS_PATCH = Path(__file__).resolve().with_name("wine-11.23-opengl-context-flags.patch")
+PATCHES = (FLAGS_PATCH, PATCH)
 
 
 def apply_fix(source):
@@ -18,20 +20,28 @@ def apply_fix(source):
     if not (source / "dlls/win32u/opengl.c").is_file():
         raise RuntimeError("Wine 11.23 OpenGL source is missing")
     common = ["git", "apply", "--whitespace=error-all"]
-    forward = subprocess.run(common + ["--check", str(PATCH)], cwd=source,
-                             text=True, capture_output=True)
-    if forward.returncode:
-        reverse = subprocess.run(common + ["--check", "--reverse", str(PATCH)],
+    pending = []
+    # Check every patch before changing the source. An older workflow may have
+    # already installed the flags conversion, but not the swapchain cleanup.
+    for patch in PATCHES:
+        forward = subprocess.run(common + ["--check", str(patch)], cwd=source,
+                                 text=True, capture_output=True)
+        if forward.returncode == 0:
+            pending.append(patch)
+            continue
+        reverse = subprocess.run(common + ["--check", "--reverse", str(patch)],
                                  cwd=source, text=True, capture_output=True)
-        if reverse.returncode == 0:
-            return "already applied: Wine 11.23 OpenGL swapchain context fix"
-        raise RuntimeError("Wine 11.23 patch does not match; stopping before configure.\n"
-                           + forward.stderr + reverse.stderr)
-    subprocess.run(common + [str(PATCH)], cwd=source, check=True,
-                   text=True, capture_output=True)
-    subprocess.run(common + ["--check", "--reverse", str(PATCH)], cwd=source,
-                   check=True, text=True, capture_output=True)
-    return "applied: Wine 11.23 OpenGL swapchain context fix; reverse check passed"
+        if reverse.returncode:
+            raise RuntimeError(f"Wine 11.23 patch {patch.name} does not match; stopping before configure.\n"
+                               + forward.stderr + reverse.stderr)
+    for patch in pending:
+        subprocess.run(common + [str(patch)], cwd=source, check=True,
+                       text=True, capture_output=True)
+    for patch in PATCHES:
+        subprocess.run(common + ["--check", "--reverse", str(patch)], cwd=source,
+                       check=True, text=True, capture_output=True)
+    status = "applied" if pending else "already applied"
+    return f"{status}: Wine 11.23 OpenGL flags and swapchain fixes; reverse checks passed"
 
 
 def main():
