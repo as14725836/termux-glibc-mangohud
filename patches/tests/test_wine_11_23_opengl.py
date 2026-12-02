@@ -11,6 +11,12 @@ SPEC = importlib.util.spec_from_file_location("wine_11_23_fix", ROOT / "apply_wi
 FIX = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(FIX)
 FIXTURE = Path(__file__).with_name("fixtures") / "wine-11.23-create-opengl-swapchain.c"
+THREAD_FIXTURE = FIXTURE.with_name("wine-11.23-get-thread-context.c")
+
+
+def original_source():
+    return THREAD_FIXTURE.read_bytes() + b"\n" + FIXTURE.read_bytes()
+
 
 # Compile the actual Wine function, replacing only its external dependencies.
 HARNESS = r"""
@@ -136,7 +142,7 @@ class VersionGateTests(unittest.TestCase):
         self.source = Path(self.temp.name)
         self.target = self.source / "dlls/win32u/opengl.c"
         self.target.parent.mkdir(parents=True)
-        self.original = FIXTURE.read_bytes()
+        self.original = original_source()
         self.target.write_bytes(self.original)
 
     def version(self, value):
@@ -190,6 +196,27 @@ class VersionGateTests(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), self.original)
 
 
+    def test_existing_flags_patch_is_accepted(self):
+        self.version("Wine version 11.23")
+        subprocess.run(["git", "apply", str(FIX.FLAGS_PATCH)], cwd=self.source, check=True, capture_output=True)
+        self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
+        self.assertTrue(FIX.apply_fix(self.source).startswith("already applied:"))
+
+    def test_existing_swapchain_patch_is_upgraded(self):
+        self.version("Wine version 11.23")
+        subprocess.run(["git", "apply", str(FIX.PATCH)], cwd=self.source, check=True, capture_output=True)
+        self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
+        self.assertTrue(FIX.apply_fix(self.source).startswith("already applied:"))
+
+    def test_second_patch_mismatch_does_not_apply_first_patch(self):
+        self.version("Wine version 11.23")
+        self.target.write_bytes(THREAD_FIXTURE.read_bytes())
+        before = self.target.read_bytes()
+        with self.assertRaises(RuntimeError):
+            FIX.apply_fix(self.source)
+        self.assertEqual(self.target.read_bytes(), before)
+
+
 class CompiledRegressionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -201,13 +228,14 @@ class CompiledRegressionTests(unittest.TestCase):
         (cls.directory / "VERSION").write_text("Wine version 11.23\n")
         target = cls.directory / "dlls/win32u/opengl.c"
         target.parent.mkdir(parents=True)
-        target.write_bytes(FIXTURE.read_bytes())
+        target.write_bytes(original_source())
         sources = {"original": target.read_text()}
         FIX.apply_fix(cls.directory)
         sources["fixed"] = target.read_text()
         cls.binaries = {}
         for name, function in sources.items():
             code = cls.directory / (name + ".c")
+            function = function[function.index("D3DKMT_HANDLE create_opengl_swapchain("):]
             code.write_text(HARNESS.replace("/* WINE_FUNCTION */", function))
             binary = cls.directory / name
             subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
@@ -237,6 +265,56 @@ class CompiledRegressionTests(unittest.TestCase):
         for revision in ("original", "fixed"):
             with self.subTest(revision=revision):
                 self.assertEqual(self.run_case(revision, "success"), 0)
+
+
+class FlagsRegressionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.directory = Path(cls.temp.name)
+        (cls.directory / "VERSION").write_text("Wine version 11.23\n")
+        target = cls.directory / "dlls/win32u/opengl.c"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(original_source())
+        sources = {"original": target.read_text()}
+        FIX.apply_fix(cls.directory)
+        sources["fixed"] = target.read_text()
+        harness = Path(__file__).with_name("wine_11_23_flags_harness.h").read_text()
+        cls.binaries = {}
+        for name, source in sources.items():
+            start = source.index("static struct opengl_context *get_thread_context(")
+            end = source.index("\n}\n", start) + 3
+            code = cls.directory / (name + "_flags.c")
+            code.write_text(harness.replace("/* WINE_FUNCTION */", source[start:end]))
+            binary = cls.directory / (name + "_flags")
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            "-Wno-unused-parameter", "-o", str(binary), str(code)],
+                           check=True, capture_output=True, text=True)
+            cls.binaries[name] = binary
+
+    def run_case(self, revision, case):
+        return subprocess.run([str(self.binaries[revision]), case],
+                              capture_output=True, text=True, timeout=10).returncode
+
+    def test_original_reproduces_logged_flags_0x8_failure(self):
+        self.assertNotEqual(self.run_case("original", "noerror"), 0)
+
+    def test_fixed_noerror_query_bit_is_not_a_creation_flag(self):
+        self.assertEqual(self.run_case("fixed", "noerror"), 0)
+
+    def test_debug_forward_robust_and_mixed_flags(self):
+        for case in ("debug", "forward", "robust", "mixed"):
+            with self.subTest(case=case):
+                self.assertEqual(self.run_case("fixed", case), 0)
+
+    def test_pre_gl3_and_uninitialized_attributes_are_preserved(self):
+        for case in ("legacy", "uninitialized", "null-root"):
+            with self.subTest(case=case):
+                self.assertEqual(self.run_case("fixed", case), 0)
+
+    def test_separate_noerror_attribute_is_preserved(self):
+        self.assertEqual(self.run_case("fixed", "noerror-attribute"), 0)
 
 
 if __name__ == "__main__":
