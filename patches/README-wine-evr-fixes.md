@@ -90,3 +90,30 @@ d3d9 shim (`patches/tests/wine_evr_convert_harness.h`) and checks every
 supported input format against a reference implementation, plus the sub-rect
 clipping and the surface cache behaviour.
 Generated-by: LLM
+
+## MF 视频渲染器样例分配兜底（`patches/wow64/fix_evr_mf_samples.py`）
+
+有些游戏不用 DirectShow，而是走 **Media Foundation 会话**播放 `video/x-ms-asf` 内嵌视频，
+症状是**黑屏有声音**。日志里能直接看到失败点：
+
+```
+trace:dxva2:device_manager_processor_service_CreateSurface <manager>, 1920, 1080, 0, 808596553, ...
+      # 808596553 = 0x30323449 = I420
+warn:evr:sample_allocator_create_samples Unable to allocate 2 samples.
+warn:mfplat:session_append_node Failed to initialize sample allocator for the stream, hr 0x8876086c
+      # 0x8876086c = D3DERR_INVALIDCALL
+warn:mfplat:session_collect_nodes Failed to add node 1.
+```
+
+`dlls/evr/sample.c` 的 `sample_allocator_create_samples()` 用 `D3DPOOL_DEFAULT` 创建
+平面 YUV 离屏表面，wined3d 不支持这种组合，于是输出节点初始化失败、节点加不进 MF 会话，
+视频流整条不建立，音频流照常播放。
+
+注入后的回退链：
+
+1. `D3DPOOL_DEFAULT`（原行为，GPU 表面，最快）；
+2. 失败则 WARN 出 subtype / 尺寸 / 格式 / hr，改用 `D3DPOOL_SYSTEMMEM` 重试；
+   mixer 的 `VideoProcessBlt` 会落回 CPU 的 YUV→RGB32 转换（见上文性能章节），照样能出图；
+3. 仍失败才用 `MFCreate2DMediaBuffer` 系统内存缓冲，保证会话能建起来。
+
+排查时看 `termux_evr_mf_samples:` 开头的 WARN，能直接判断当前走的是哪一级回退。
