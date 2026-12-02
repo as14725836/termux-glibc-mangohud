@@ -7,7 +7,8 @@ import subprocess
 
 PATCH = Path(__file__).resolve().with_name("wine-11.23-opengl-swapchain-context.patch")
 FLAGS_PATCH = Path(__file__).resolve().with_name("wine-11.23-opengl-context-flags.patch")
-PATCHES = (FLAGS_PATCH, PATCH)
+CLIENT_POINTER_PATCH = Path(__file__).resolve().with_name("wine-11.23-opengl-client-pointer-guard.patch")
+PATCHES = (FLAGS_PATCH, PATCH, CLIENT_POINTER_PATCH)
 
 
 def apply_fix(source):
@@ -41,7 +42,7 @@ def apply_fix(source):
         subprocess.run(common + ["--check", "--reverse", str(patch)], cwd=source,
                        check=True, text=True, capture_output=True)
     status = "applied" if pending else "already applied"
-    return f"{status}: Wine 11.23 OpenGL flags and swapchain fixes; reverse checks passed"
+    return f"{status}: Wine 11.23 OpenGL flags, client-pointer and swapchain fixes; reverse checks passed"
 
 
 def main():

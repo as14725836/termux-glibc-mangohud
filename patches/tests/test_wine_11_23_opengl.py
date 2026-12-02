@@ -12,10 +12,11 @@ FIX = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(FIX)
 FIXTURE = Path(__file__).with_name("fixtures") / "wine-11.23-create-opengl-swapchain.c"
 THREAD_FIXTURE = FIXTURE.with_name("wine-11.23-get-thread-context.c")
+INIT_FIXTURE = FIXTURE.with_name("wine-11.23-opengl-context-init.c")
 
 
 def original_source():
-    return THREAD_FIXTURE.read_bytes() + b"\n" + FIXTURE.read_bytes()
+    return INIT_FIXTURE.read_bytes() + b"\n" + THREAD_FIXTURE.read_bytes() + b"\n" + FIXTURE.read_bytes()
 
 
 # Compile the actual Wine function, replacing only its external dependencies.
@@ -217,6 +218,23 @@ class VersionGateTests(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), before)
 
 
+    def test_previous_11_23_fix_set_is_upgraded(self):
+        self.version("Wine version 11.23")
+        for patch in (FIX.FLAGS_PATCH, FIX.PATCH):
+            subprocess.run(["git", "apply", str(patch)], cwd=self.source,
+                           check=True, capture_output=True)
+        self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
+        self.assertTrue(FIX.apply_fix(self.source).startswith("already applied:"))
+
+    def test_third_patch_mismatch_leaves_other_patches_unapplied(self):
+        self.version("Wine version 11.23")
+        self.target.write_bytes(THREAD_FIXTURE.read_bytes() + FIXTURE.read_bytes())
+        before = self.target.read_bytes()
+        with self.assertRaises(RuntimeError):
+            FIX.apply_fix(self.source)
+        self.assertEqual(self.target.read_bytes(), before)
+
+
 class CompiledRegressionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -315,6 +333,60 @@ class FlagsRegressionTests(unittest.TestCase):
 
     def test_separate_noerror_attribute_is_preserved(self):
         self.assertEqual(self.run_case("fixed", "noerror-attribute"), 0)
+
+
+class ClientPointerRegressionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.directory = Path(cls.temp.name)
+        (cls.directory / "VERSION").write_text("Wine version 11.23\n")
+        target = cls.directory / "dlls/win32u/opengl.c"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(original_source())
+        sources = {"original": target.read_text()}
+        FIX.apply_fix(cls.directory)
+        sources["fixed"] = target.read_text()
+        harness = Path(__file__).with_name("wine_11_23_client_pointer_harness.h").read_text()
+        cls.binaries = {}
+        for name, source in sources.items():
+            start = source.index("static void opengl_context_init(")
+            end = source.index("\n}\n", start) + 3
+            code = cls.directory / (name + "_client_pointer.c")
+            code.write_text(harness.replace("/* WINE_FUNCTION */", source[start:end]))
+            binary = cls.directory / (name + "_client_pointer")
+            result = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                                     "-Wno-unused-parameter", "-Wno-unused-const-variable",
+                                     "-o", str(binary), str(code)],
+                                    capture_output=True, text=True)
+            if result.returncode:
+                raise RuntimeError(result.stderr)
+            cls.binaries[name] = binary
+
+    def run_case(self, revision, case):
+        return subprocess.run([str(self.binaries[revision]), case],
+                              capture_output=True, text=True, timeout=10).returncode
+
+    def test_original_does_not_filter_missing_entrypoints(self):
+        for case in ("missing-add", "missing-release", "missing-both"):
+            with self.subTest(case=case):
+                self.assertNotEqual(self.run_case("original", case), 0)
+
+    def test_missing_add_entrypoint_disables_the_extension(self):
+        self.assertEqual(self.run_case("fixed", "missing-add"), 0)
+
+    def test_missing_release_entrypoint_disables_the_extension(self):
+        self.assertEqual(self.run_case("fixed", "missing-release"), 0)
+
+    def test_both_missing_entrypoints_disable_the_extension(self):
+        self.assertEqual(self.run_case("fixed", "missing-both"), 0)
+
+    def test_complete_extension_stays_enabled(self):
+        self.assertEqual(self.run_case("fixed", "complete"), 0)
+
+    def test_unadvertised_extension_stays_disabled(self):
+        self.assertEqual(self.run_case("fixed", "unadvertised"), 0)
 
 
 if __name__ == "__main__":
