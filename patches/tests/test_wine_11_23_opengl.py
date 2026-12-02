@@ -1,0 +1,243 @@
+"""Version isolation and compiled regressions for the Wine 11.23-only fix."""
+import importlib.util
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("wine_11_23_fix", ROOT / "apply_wine_11_23_opengl.py")
+FIX = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(FIX)
+FIXTURE = Path(__file__).with_name("fixtures") / "wine-11.23-create-opengl-swapchain.c"
+
+# Compile the actual Wine function, replacing only its external dependencies.
+HARNESS = r"""
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+typedef int BOOL;
+typedef unsigned int UINT;
+typedef unsigned int GLuint;
+typedef unsigned int D3DKMT_HANDLE;
+typedef void *HWND;
+typedef struct { int cx, cy; } SIZE;
+struct list { int unused; };
+struct opengl_drawable { SIZE virtual_size; };
+struct opengl_swapchain {
+    struct opengl_drawable *drawable;
+    D3DKMT_HANDLE local, global;
+    struct list entry;
+};
+typedef struct { struct list opengl_swapchains; } WND;
+struct wgl_pixel_format { struct { int dwFlags, iPixelType, cColorBits; } pfd; };
+#define WND_DESKTOP ((WND *)1)
+#define WND_OTHER_PROCESS ((WND *)2)
+#define TRUE 1
+#define PFD_SUPPORT_OPENGL 1
+#define PFD_TYPE_RGBA 0
+#define GL_TEXTURE_2D 0
+#define GL_RGBA8 1
+#define WINE_OPENGL_DRIVER_VERSION 1
+#define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
+#define TRACE(...) ((void)0)
+#define WARN(...) ((void)0)
+static int formats_count = 1;
+static struct wgl_pixel_format pixel_formats[] = {{{1, 0, 24}}};
+static int helper_active, activation_fails, fail_export_at;
+static int export_calls, live_textures, restores;
+static struct opengl_drawable drawable = {{1280, 720}};
+static WND window;
+static BOOL make_thread_context_current(void *root, struct opengl_drawable *draw)
+{
+    if (activation_fails) return 0;
+    helper_active = 1;
+    return 1;
+}
+static void make_client_context_current(void) { helper_active = 0; restores++; }
+static void gen_textures(int count, GLuint *texture)
+{
+    assert(helper_active);
+    live_textures += count;
+    *texture = 17;
+}
+static void delete_textures(int count, const GLuint *texture)
+{
+    assert(helper_active);
+    live_textures -= count;
+}
+static void bind_texture(int target, GLuint texture) { assert(helper_active); }
+static void texture_storage(int target, int levels, int format, int width, int height)
+{
+    assert(helper_active);
+}
+struct opengl_funcs {
+    void (*p_glGenTextures)(int, GLuint *);
+    void (*p_glBindTexture)(int, GLuint);
+    void (*p_glTexStorage2D)(int, int, int, int, int);
+    void (*p_glDeleteTextures)(int, const GLuint *);
+};
+static const struct opengl_funcs funcs = {
+    gen_textures, bind_texture, texture_storage, delete_textures
+};
+static const struct opengl_funcs *__wine_get_opengl_driver(int version) { return &funcs; }
+static D3DKMT_HANDLE texture_export(GLuint texture, D3DKMT_HANDLE *global)
+{
+    assert(helper_active);
+    export_calls++;
+    if (export_calls == fail_export_at) return 0;
+    *global = 29;
+    return 23;
+}
+static const struct { D3DKMT_HANDLE (*p_texture_export)(GLuint, D3DKMT_HANDLE *); }
+    driver = {texture_export}, *driver_funcs = &driver;
+static struct opengl_drawable *get_window_unused_drawable(HWND hwnd, int format, BOOL unused)
+{
+    return &drawable;
+}
+static int d3dkmt_swapchain_create(HWND top, HWND hwnd, SIZE size, D3DKMT_HANDLE *resources,
+                                 D3DKMT_HANDLE *local, D3DKMT_HANDLE *global)
+{
+    assert(!helper_active);
+    *local = 31;
+    *global = 37;
+    return 0;
+}
+static WND *get_win_ptr(HWND hwnd) { return &window; }
+static void list_add_tail(struct list *head, struct list *entry) {}
+static void release_win_ptr(WND *win) {}
+static void free_opengl_swapchain(struct opengl_swapchain *swapchain) { free(swapchain); }
+/* WINE_FUNCTION */
+int main(int argc, char **argv)
+{
+    D3DKMT_HANDLE result;
+    assert(argc == 2);
+    if (!strcmp(argv[1], "activation")) activation_fails = 1;
+    else if (!strncmp(argv[1], "export", 6)) fail_export_at = atoi(argv[1] + 6);
+    result = create_opengl_swapchain((HWND)3, (HWND)4);
+    if (activation_fails) {
+        assert(!result && !export_calls && !restores);
+    } else if (fail_export_at) {
+        assert(!result && export_calls == fail_export_at && restores == 1);
+    } else {
+        assert(result == 37 && export_calls == 3 && restores == 1);
+    }
+    assert(!helper_active && !live_textures);
+    return 0;
+}
+"""
+
+
+class VersionGateTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.source = Path(self.temp.name)
+        self.target = self.source / "dlls/win32u/opengl.c"
+        self.target.parent.mkdir(parents=True)
+        self.original = FIXTURE.read_bytes()
+        self.target.write_bytes(self.original)
+
+    def version(self, value):
+        (self.source / "VERSION").write_text(value + "\n")
+
+    def test_other_versions_are_untouched(self):
+        for version in ("11.18", "11.22", "11.23.1", "11.230", "11.24", "12.0"):
+            with self.subTest(version=version):
+                self.version("Wine version " + version)
+                self.assertTrue(FIX.apply_fix(self.source).startswith("skip:"))
+                self.assertEqual(self.target.read_bytes(), self.original)
+
+    def test_non_target_version_needs_no_opengl_source(self):
+        self.version("Wine version 11.22")
+        self.target.unlink()
+        self.assertTrue(FIX.apply_fix(self.source).startswith("skip:"))
+
+    def test_11_23_applies_and_is_idempotent(self):
+        self.version("Wine version 11.23")
+        self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
+        changed = self.target.read_bytes()
+        self.assertNotEqual(changed, self.original)
+        self.assertTrue(FIX.apply_fix(self.source).startswith("already applied:"))
+        self.assertEqual(self.target.read_bytes(), changed)
+        self.assertFalse(list(self.source.rglob("*.bak")))
+        self.assertFalse(list(self.source.rglob("*.orig")))
+        self.assertFalse(list(self.source.rglob("*.rej")))
+
+    def test_11_23_staging_suffix_is_supported(self):
+        self.version("Wine version 11.23-staging")
+        self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
+
+    def test_changed_source_is_rejected_without_partial_write(self):
+        self.version("Wine version 11.23")
+        self.target.write_text("unsupported source layout\n")
+        before = self.target.read_bytes()
+        with self.assertRaises(RuntimeError):
+            FIX.apply_fix(self.source)
+        self.assertEqual(self.target.read_bytes(), before)
+
+    def test_missing_11_23_source_is_rejected(self):
+        self.version("Wine version 11.23")
+        self.target.unlink()
+        with self.assertRaises(RuntimeError):
+            FIX.apply_fix(self.source)
+
+    def test_unknown_version_is_rejected(self):
+        self.version("unknown")
+        with self.assertRaises(RuntimeError):
+            FIX.apply_fix(self.source)
+        self.assertEqual(self.target.read_bytes(), self.original)
+
+
+class CompiledRegressionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("cc"):
+            raise RuntimeError("A C compiler is required for the OpenGL regression checks")
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.directory = Path(cls.temp.name)
+        (cls.directory / "VERSION").write_text("Wine version 11.23\n")
+        target = cls.directory / "dlls/win32u/opengl.c"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(FIXTURE.read_bytes())
+        sources = {"original": target.read_text()}
+        FIX.apply_fix(cls.directory)
+        sources["fixed"] = target.read_text()
+        cls.binaries = {}
+        for name, function in sources.items():
+            code = cls.directory / (name + ".c")
+            code.write_text(HARNESS.replace("/* WINE_FUNCTION */", function))
+            binary = cls.directory / name
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            "-Wno-unused-parameter", "-o", str(binary), str(code)],
+                           check=True, capture_output=True, text=True)
+            cls.binaries[name] = binary
+
+    def run_case(self, revision, case):
+        return subprocess.run([str(self.binaries[revision]), case],
+                              capture_output=True, text=True, timeout=10).returncode
+
+    def test_original_reproduces_glx_export_failure(self):
+        self.assertNotEqual(self.run_case("original", "export1"), 0)
+
+    def test_original_reproduces_failed_context_activation(self):
+        self.assertNotEqual(self.run_case("original", "activation"), 0)
+
+    def test_fixed_restores_context_and_deletes_texture_on_export_failure(self):
+        for case in ("export1", "export2", "export3"):
+            with self.subTest(case=case):
+                self.assertEqual(self.run_case("fixed", case), 0)
+
+    def test_fixed_does_not_issue_gl_commands_after_activation_failure(self):
+        self.assertEqual(self.run_case("fixed", "activation"), 0)
+
+    def test_success_path_is_preserved(self):
+        for revision in ("original", "fixed"):
+            with self.subTest(revision=revision):
+                self.assertEqual(self.run_case(revision, "success"), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

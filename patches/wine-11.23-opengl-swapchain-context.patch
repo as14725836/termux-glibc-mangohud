@@ -1,0 +1,36 @@
+Subject: [PATCH] win32u: Restore the client context when swapchain texture export fails
+
+Wine 11.23 adds texture export while creating remote OpenGL swapchains.
+The X11 GLX backend does not implement texture export, so this path must
+restore the client context and delete its temporary texture before fallback.
+Also stop before issuing GL commands if activating the helper context fails.
+
+Target: Wine 11.23 only; version gating is enforced by the build helper.
+Generated-by: LLM
+
+--- a/dlls/win32u/opengl.c
++++ b/dlls/win32u/opengl.c
+@@ -3900,7 +3900,7 @@
+     if (!(swapchain->drawable = get_window_unused_drawable( hwnd, format, TRUE ))) goto failed;
+     size = swapchain->drawable->virtual_size;
+
+-    make_thread_context_current( NULL, swapchain->drawable );
++    if (!make_thread_context_current( NULL, swapchain->drawable )) goto failed;
+
+     funcs->p_glGenTextures( 1, &texture );
+     funcs->p_glBindTexture( GL_TEXTURE_2D, texture );
+@@ -3909,7 +3909,13 @@
+     {
+         funcs->p_glTexStorage2D( GL_TEXTURE_2D, 1, GL_RGBA8, size.cx, size.cy );
+         resources[i] = driver_funcs->p_texture_export( texture, &global );
+-        if (!resources[i]) goto failed;
++        if (!resources[i])
++        {
++            /* Restore the client context before falling back from an unsupported export. */
++            funcs->p_glDeleteTextures( 1, &texture );
++            make_client_context_current();
++            goto failed;
++        }
+     }
+
+     funcs->p_glDeleteTextures( 1, &texture );
