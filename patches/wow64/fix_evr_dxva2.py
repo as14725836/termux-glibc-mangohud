@@ -259,32 +259,110 @@ DVXA_BLT_NEW = r"""        /* @@MARK@@: d3d9 的 StretchRect 不做色彩空间�
         }"""
 
 DVXA_HELPER = r"""/* @@MARK@@: d3d9 的 StretchRect 不做 YUV -> RGB 转换，这里给 VideoProcessBlt
- * 一个 CPU 色彩空间转换回退：先转进一块可锁的离屏 RGB32 表面，再贴到渲染目标。
- * 目标必须是 X8R8G8B8/A8R8G8B8；源支持 YUY2/UYVY/NV12/YV12/I420。 */
-static DWORD video_processor_yuv_to_rgb32(BYTE y, BYTE u, BYTE v)
+ * 一个 CPU 色彩空间转换回退：先转进一块可复用的离屏 RGB32 表面，再贴到渲染目标。
+ * 目标必须是 X8R8G8B8/A8R8G8B8；源支持 YUY2/UYVY/NV12/YV12/I420。
+ *
+ * 性能注意：这条路径每帧都要把源表面读回内存、逐像素转换、再上传回显存，
+ * 是 EVR 播放最重的一步。因此这里做了三件事：
+ *   1) 查询表（LUT）替代逐像素 clamp 分支，把分支挪出内层循环；
+ *   2) 转换用表面按 (device, width, height) 缓存，避免每帧 Create/Release；
+ *   3) 只转换 src_rect 覆盖的区域，并记录耗时，便于定位瓶颈（每 N 帧一条日志）。
+ */
+#define EVR_YUV_LUT_SIZE          2048
+#define EVR_YUV_LUT_BIAS          1024
+#define EVR_CONVERT_LOG_INTERVAL  120
+
+static BYTE evr_yuv_lut_r[EVR_YUV_LUT_SIZE];
+static BYTE evr_yuv_lut_g[EVR_YUV_LUT_SIZE];
+static BYTE evr_yuv_lut_b[EVR_YUV_LUT_SIZE];
+static BOOL evr_yuv_lut_ready;
+
+static IDirect3DDevice9 *evr_convert_device;
+static IDirect3DSurface9 *evr_convert_surface;
+static UINT evr_convert_width;
+static UINT evr_convert_height;
+static unsigned int evr_convert_frames;
+static DWORD evr_convert_ticks;
+
+static void evr_yuv_init_luts(void)
 {
-    int c = (int)y - 16, d = (int)u - 128, e = (int)v - 128;
-    int r = (298 * c + 409 * e + 128) >> 8;
-    int g = (298 * c - 100 * d - 208 * e + 128) >> 8;
-    int b = (298 * c + 516 * d + 128) >> 8;
+    int i, value;
 
-    if (r < 0) r = 0;
-    if (r > 255) r = 255;
-    if (g < 0) g = 0;
-    if (g > 255) g = 255;
-    if (b < 0) b = 0;
-    if (b > 255) b = 255;
+    if (evr_yuv_lut_ready)
+        return;
 
-    return 0xff000000 | ((DWORD)r << 16) | ((DWORD)g << 8) | (DWORD)b;
+    for (i = 0; i < EVR_YUV_LUT_SIZE; ++i)
+    {
+        value = i - EVR_YUV_LUT_BIAS;
+        if (value < 0) value = 0;
+        if (value > 255) value = 255;
+        evr_yuv_lut_r[i] = value;
+        evr_yuv_lut_g[i] = value;
+        evr_yuv_lut_b[i] = value;
+    }
+    evr_yuv_lut_ready = TRUE;
+}
+
+static inline DWORD evr_yuv_to_rgb32(BYTE luma, int chroma_r, int chroma_g, int chroma_b)
+{
+    int scaled = 298 * ((int)luma - 16);
+
+    return 0xff000000
+            | ((DWORD)evr_yuv_lut_r[((scaled + chroma_r + 128) >> 8) + EVR_YUV_LUT_BIAS] << 16)
+            | ((DWORD)evr_yuv_lut_g[((scaled + chroma_g + 128) >> 8) + EVR_YUV_LUT_BIAS] << 8)
+            | (DWORD)evr_yuv_lut_b[((scaled + chroma_b + 128) >> 8) + EVR_YUV_LUT_BIAS];
+}
+
+static HRESULT evr_convert_get_surface(IDirect3DDevice9 *device, UINT width, UINT height,
+        IDirect3DSurface9 **surface)
+{
+    HRESULT hr;
+
+    if (evr_convert_surface && evr_convert_device == device
+            && evr_convert_width == width && evr_convert_height == height)
+    {
+        *surface = evr_convert_surface;
+        return S_OK;
+    }
+
+    if (evr_convert_surface)
+    {
+        IDirect3DSurface9_Release(evr_convert_surface);
+        evr_convert_surface = NULL;
+    }
+    if (evr_convert_device)
+    {
+        IDirect3DDevice9_Release(evr_convert_device);
+        evr_convert_device = NULL;
+    }
+    evr_convert_width = evr_convert_height = 0;
+
+    if (FAILED(hr = IDirect3DDevice9_CreateOffscreenPlainSurface(device, width, height,
+            D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &evr_convert_surface, NULL)))
+    {
+        WARN("Failed to create conversion surface, hr %#lx.\n", hr);
+        evr_convert_surface = NULL;
+        return hr;
+    }
+    IDirect3DDevice9_AddRef(device);
+    evr_convert_device = device;
+    evr_convert_width = width;
+    evr_convert_height = height;
+
+    *surface = evr_convert_surface;
+    return S_OK;
 }
 
 static HRESULT video_processor_convert_copy(IDirect3DDevice9 *device, IDirect3DSurface9 *src,
         const RECT *src_rect, IDirect3DSurface9 *dst, const RECT *dst_rect)
 {
-    IDirect3DSurface9 *tmp = NULL;
+    IDirect3DSurface9 *tmp;
     D3DSURFACE_DESC src_desc, dst_desc;
     D3DLOCKED_RECT src_locked, dst_locked;
-    unsigned int x, y, width, height;
+    RECT convert_rect;
+    unsigned int x, y, left, top, width, height;
+    BOOL planar = FALSE;
+    DWORD start = GetTickCount();
     HRESULT hr;
 
     if (FAILED(hr = IDirect3DSurface9_GetDesc(src, &src_desc)))
@@ -294,110 +372,151 @@ static HRESULT video_processor_convert_copy(IDirect3DDevice9 *device, IDirect3DS
 
     if (dst_desc.Format != D3DFMT_X8R8G8B8 && dst_desc.Format != D3DFMT_A8R8G8B8)
         return E_NOTIMPL;
-    if (src_desc.Format != D3DFMT_YUY2 && src_desc.Format != D3DFMT_UYVY
-            && src_desc.Format != D3DFMT_NV12 && src_desc.Format != D3DFMT_YV12
-            && src_desc.Format != D3DFMT_I420)
-        return E_NOTIMPL;
 
+    switch (src_desc.Format)
+    {
+        case D3DFMT_YUY2:
+        case D3DFMT_UYVY:
+            break;
+        case D3DFMT_NV12:
+        case D3DFMT_YV12:
+        case D3DFMT_I420:
+            planar = TRUE;
+            break;
+        default:
+            return E_NOTIMPL;
+    }
     if (!src_desc.Width || !src_desc.Height)
         return E_INVALIDARG;
 
+    /* 只转换 src_rect 覆盖的区域；平面格式的色度按 2x2 采样，边界对齐到偶数。 */
+    left = 0;
+    top = 0;
+    width = src_desc.Width;
+    height = src_desc.Height;
+    if (src_rect)
+    {
+        if (src_rect->left > 0) left = min((unsigned int)src_rect->left, src_desc.Width);
+        if (src_rect->top > 0) top = min((unsigned int)src_rect->top, src_desc.Height);
+        if (src_rect->right > (LONG)left)
+            width = min((unsigned int)(src_rect->right - left), src_desc.Width - left);
+        if (src_rect->bottom > (LONG)top)
+            height = min((unsigned int)(src_rect->bottom - top), src_desc.Height - top);
+    }
+    if (planar)
+    {
+        left &= ~1u;
+        top &= ~1u;
+        width &= ~1u;
+        height &= ~1u;
+    }
+    if (!width || !height)
+        return E_INVALIDARG;
+
+    evr_yuv_init_luts();
+
     /* D3DPOOL_DEFAULT 的 offscreen plain surface 在 d3d9/device.c 里被显式加了
      * MAP_R|MAP_W，可以 LockRect；SYSTEMMEM 反而会被 StretchRect 拒绝。 */
-    if (FAILED(hr = IDirect3DDevice9_CreateOffscreenPlainSurface(device, src_desc.Width, src_desc.Height,
-            D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &tmp, NULL)))
-    {
-        WARN("Failed to create conversion surface, hr %#lx.\n", hr);
+    if (FAILED(hr = evr_convert_get_surface(device, src_desc.Width, src_desc.Height, &tmp)))
         return hr;
-    }
 
     if (FAILED(hr = IDirect3DSurface9_LockRect(src, &src_locked, NULL, D3DLOCK_READONLY)))
     {
         WARN("Failed to lock source surface, hr %#lx.\n", hr);
-        IDirect3DSurface9_Release(tmp);
         return hr;
     }
     if (FAILED(hr = IDirect3DSurface9_LockRect(tmp, &dst_locked, NULL, 0)))
     {
         WARN("Failed to lock conversion surface, hr %#lx.\n", hr);
         IDirect3DSurface9_UnlockRect(src);
-        IDirect3DSurface9_Release(tmp);
         return hr;
     }
 
-    width = src_desc.Width;
-    height = src_desc.Height;
-
     for (y = 0; y < height; ++y)
     {
-        DWORD *dst_row = (DWORD *)((BYTE *)dst_locked.pBits + y * dst_locked.Pitch);
+        DWORD *dst_row = (DWORD *)((BYTE *)dst_locked.pBits + (top + y) * dst_locked.Pitch + left * 4);
 
         switch (src_desc.Format)
         {
             case D3DFMT_YUY2:
             {
-                const BYTE *row = (const BYTE *)src_locked.pBits + y * src_locked.Pitch;
+                const BYTE *src_row = (const BYTE *)src_locked.pBits
+                        + (top + y) * src_locked.Pitch + left * 2;
 
-                for (x = 0; x < width; ++x)
+                for (x = 0; x + 1 < width; x += 2, src_row += 4)
                 {
-                    const BYTE *p = row + (x & ~1u) * 2;
-                    BYTE luma = (x & 1u) ? p[2] : p[0];
+                    int d = (int)src_row[1] - 128, e = (int)src_row[3] - 128;
+                    int chroma_r = 409 * e, chroma_g = -100 * d - 208 * e, chroma_b = 516 * d;
 
-                    dst_row[x] = video_processor_yuv_to_rgb32(luma, p[1], p[3]);
+                    dst_row[x] = evr_yuv_to_rgb32(src_row[0], chroma_r, chroma_g, chroma_b);
+                    dst_row[x + 1] = evr_yuv_to_rgb32(src_row[2], chroma_r, chroma_g, chroma_b);
                 }
                 break;
             }
-
             case D3DFMT_UYVY:
             {
-                const BYTE *row = (const BYTE *)src_locked.pBits + y * src_locked.Pitch;
+                const BYTE *src_row = (const BYTE *)src_locked.pBits
+                        + (top + y) * src_locked.Pitch + left * 2;
 
-                for (x = 0; x < width; ++x)
+                for (x = 0; x + 1 < width; x += 2, src_row += 4)
                 {
-                    const BYTE *p = row + (x & ~1u) * 2;
-                    BYTE luma = (x & 1u) ? p[3] : p[1];
+                    int d = (int)src_row[0] - 128, e = (int)src_row[2] - 128;
+                    int chroma_r = 409 * e, chroma_g = -100 * d - 208 * e, chroma_b = 516 * d;
 
-                    dst_row[x] = video_processor_yuv_to_rgb32(luma, p[0], p[2]);
+                    dst_row[x] = evr_yuv_to_rgb32(src_row[1], chroma_r, chroma_g, chroma_b);
+                    dst_row[x + 1] = evr_yuv_to_rgb32(src_row[3], chroma_r, chroma_g, chroma_b);
                 }
                 break;
             }
-
             case D3DFMT_NV12:
             {
-                const BYTE *y_row = (const BYTE *)src_locked.pBits + y * src_locked.Pitch;
+                const BYTE *y_row = (const BYTE *)src_locked.pBits
+                        + (top + y) * src_locked.Pitch + left;
                 const BYTE *uv_row = (const BYTE *)src_locked.pBits
-                        + src_locked.Pitch * height + (y / 2) * src_locked.Pitch;
+                        + src_locked.Pitch * src_desc.Height + ((top + y) / 2) * src_locked.Pitch
+                        + left;
 
-                for (x = 0; x < width; ++x)
-                    dst_row[x] = video_processor_yuv_to_rgb32(y_row[x], uv_row[(x / 2) * 2],
-                            uv_row[(x / 2) * 2 + 1]);
+                for (x = 0; x + 1 < width; x += 2)
+                {
+                    int d = (int)uv_row[x] - 128, e = (int)uv_row[x + 1] - 128;
+                    int chroma_r = 409 * e, chroma_g = -100 * d - 208 * e, chroma_b = 516 * d;
+
+                    dst_row[x] = evr_yuv_to_rgb32(y_row[x], chroma_r, chroma_g, chroma_b);
+                    dst_row[x + 1] = evr_yuv_to_rgb32(y_row[x + 1], chroma_r, chroma_g, chroma_b);
+                }
                 break;
             }
-
             case D3DFMT_YV12:
-            {
-                const BYTE *y_row = (const BYTE *)src_locked.pBits + y * src_locked.Pitch;
-                const BYTE *v_row = (const BYTE *)src_locked.pBits + src_locked.Pitch * height
-                        + (y / 2) * (src_locked.Pitch / 2);
-                const BYTE *u_row = v_row + (src_locked.Pitch / 2) * ((height + 1) / 2);
-
-                for (x = 0; x < width; ++x)
-                    dst_row[x] = video_processor_yuv_to_rgb32(y_row[x], u_row[x / 2], v_row[x / 2]);
-                break;
-            }
-
             case D3DFMT_I420:
             {
-                const BYTE *y_row = (const BYTE *)src_locked.pBits + y * src_locked.Pitch;
-                const BYTE *u_row = (const BYTE *)src_locked.pBits + src_locked.Pitch * height
-                        + (y / 2) * (src_locked.Pitch / 2);
-                const BYTE *v_row = u_row + (src_locked.Pitch / 2) * ((height + 1) / 2);
+                const BYTE *y_row = (const BYTE *)src_locked.pBits
+                        + (top + y) * src_locked.Pitch + left;
+                const BYTE *first_chroma = (const BYTE *)src_locked.pBits
+                        + src_locked.Pitch * src_desc.Height
+                        + ((top + y) / 2) * (src_locked.Pitch / 2) + left / 2;
+                const BYTE *u_row, *v_row;
 
-                for (x = 0; x < width; ++x)
-                    dst_row[x] = video_processor_yuv_to_rgb32(y_row[x], u_row[x / 2], v_row[x / 2]);
+                if (src_desc.Format == D3DFMT_YV12)
+                {
+                    v_row = first_chroma;
+                    u_row = first_chroma + (src_locked.Pitch / 2) * ((src_desc.Height + 1) / 2);
+                }
+                else
+                {
+                    u_row = first_chroma;
+                    v_row = first_chroma + (src_locked.Pitch / 2) * ((src_desc.Height + 1) / 2);
+                }
+
+                for (x = 0; x + 1 < width; x += 2)
+                {
+                    int d = (int)u_row[x / 2] - 128, e = (int)v_row[x / 2] - 128;
+                    int chroma_r = 409 * e, chroma_g = -100 * d - 208 * e, chroma_b = 516 * d;
+
+                    dst_row[x] = evr_yuv_to_rgb32(y_row[x], chroma_r, chroma_g, chroma_b);
+                    dst_row[x + 1] = evr_yuv_to_rgb32(y_row[x + 1], chroma_r, chroma_g, chroma_b);
+                }
                 break;
             }
-
             default:
                 break;
         }
@@ -406,13 +525,23 @@ static HRESULT video_processor_convert_copy(IDirect3DDevice9 *device, IDirect3DS
     IDirect3DSurface9_UnlockRect(tmp);
     IDirect3DSurface9_UnlockRect(src);
 
-    hr = IDirect3DDevice9_StretchRect(device, tmp, src_rect, dst, dst_rect, D3DTEXF_POINT);
+    convert_rect.left = left;
+    convert_rect.top = top;
+    convert_rect.right = left + width;
+    convert_rect.bottom = top + height;
+    hr = IDirect3DDevice9_StretchRect(device, tmp, &convert_rect, dst, dst_rect, D3DTEXF_POINT);
 
-    IDirect3DSurface9_Release(tmp);
+    evr_convert_ticks += GetTickCount() - start;
+    evr_convert_frames++;
+    if (evr_convert_frames == 1 || !(evr_convert_frames % EVR_CONVERT_LOG_INTERVAL))
+    {
+        WARN("%u YUV->RGB32 conversions (%ux%u format %#x), avg %lu ms/frame.\n",
+                evr_convert_frames, src_desc.Width, src_desc.Height, src_desc.Format,
+                (unsigned long)(evr_convert_ticks / evr_convert_frames));
+    }
+
     return hr;
-}
-
-"""
+}"""
 
 
 def patch_dxva2(root):
