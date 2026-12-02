@@ -2408,6 +2408,16 @@ jobs:
                   )
           PY_ZINK_FIX
 
+      - name: 修复 Wine 11.23 OpenGL 交换链回退上下文
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s "${GITHUB_WORKSPACE}/patches/tests" -p 'test_wine_11_23_opengl.py' -v
+          [[ -s /tmp/wine_srcdir.txt ]] || { echo "Wine source marker missing"; exit 1; }
+          WINE_SRCDIR="$(cat /tmp/wine_srcdir.txt)"
+          [[ "$WINE_SRCDIR" = /* && -d "$WINE_SRCDIR" ]] || { echo "Invalid Wine source directory"; exit 1; }
+          python3 -B "${GITHUB_WORKSPACE}/patches/apply_wine_11_23_opengl.py" "$WINE_SRCDIR"
+
       - name: 配置并编译 Wine WOW64
         run: |
 
