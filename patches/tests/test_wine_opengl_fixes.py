@@ -1,4 +1,4 @@
-"""Version isolation and compiled regressions for the Wine 11.23-only fix."""
+"""Version selection and compiled regressions for the Wine 11.18+ OpenGL fixes."""
 import importlib.util
 from pathlib import Path
 import shutil
@@ -7,19 +7,30 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("wine_11_23_fix", ROOT / "apply_wine_11_23_opengl.py")
+SPEC = importlib.util.spec_from_file_location("wine_opengl_fixes", ROOT / "apply_wine_opengl_fixes.py")
 FIX = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(FIX)
-FIXTURE = Path(__file__).with_name("fixtures") / "wine-11.23-create-opengl-swapchain.c"
-THREAD_FIXTURE = FIXTURE.with_name("wine-11.23-get-thread-context.c")
-INIT_FIXTURE = FIXTURE.with_name("wine-11.23-opengl-context-init.c")
+
+FIXTURES = Path(__file__).with_name("fixtures")
+FIXTURE = FIXTURES / "wine-11.23-create-opengl-swapchain.c"
+THREAD_FIXTURE = FIXTURES / "wine-11.23-get-thread-context.c"
+INIT_FIXTURE = FIXTURES / "wine-11.23-opengl-context-init.c"
+LEGACY_FIXTURE = FIXTURES / "wine-11.19-make-thread-context-current.c"
+
+
+def patch(filename):
+    return next(fix.path for fix in FIX.FIXES if fix.filename == filename)
 
 
 def original_source():
     return INIT_FIXTURE.read_bytes() + b"\n" + THREAD_FIXTURE.read_bytes() + b"\n" + FIXTURE.read_bytes()
 
 
-# Compile the actual Wine function, replacing only its external dependencies.
+def layered_source():
+    """Every layout the fixes know about, so each version picks only its own."""
+    return (LEGACY_FIXTURE.read_bytes() + b"\n" + original_source())
+
+
 HARNESS = r"""
 #include <assert.h>
 #include <stdlib.h>
@@ -143,38 +154,80 @@ class VersionGateTests(unittest.TestCase):
         self.source = Path(self.temp.name)
         self.target = self.source / "dlls/win32u/opengl.c"
         self.target.parent.mkdir(parents=True)
-        self.original = original_source()
+        self.original = layered_source()
         self.target.write_bytes(self.original)
 
     def version(self, value):
         (self.source / "VERSION").write_text(value + "\n")
 
-    def test_other_versions_are_untouched(self):
-        for version in ("11.18", "11.22", "11.23.1", "11.230", "11.24", "12.0"):
+    def applied_text(self):
+        return self.target.read_text()
+
+    def test_older_versions_are_untouched(self):
+        for version in ("10.15", "11.0", "11.16", "11.17"):
             with self.subTest(version=version):
+                self.target.write_bytes(self.original)
                 self.version("Wine version " + version)
                 self.assertTrue(FIX.apply_fix(self.source).startswith("skip:"))
                 self.assertEqual(self.target.read_bytes(), self.original)
 
-    def test_non_target_version_needs_no_opengl_source(self):
-        self.version("Wine version 11.22")
+    def test_11_18_has_no_applicable_layout(self):
+        self.version("Wine version 11.18")
+        self.assertTrue(FIX.apply_fix(self.source).startswith("skip:"))
+        self.assertEqual(self.target.read_bytes(), self.original)
+
+    def test_11_18_skips_even_without_source(self):
+        self.version("Wine version 11.18")
         self.target.unlink()
         self.assertTrue(FIX.apply_fix(self.source).startswith("skip:"))
 
-    def test_11_23_applies_and_is_idempotent(self):
+    def test_11_19_to_11_21_apply_only_the_legacy_helper_fix(self):
+        for version in ("11.19", "11.20", "11.21"):
+            with self.subTest(version=version):
+                self.target.write_bytes(self.original)
+                self.version("Wine version " + version)
+                self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
+                text = self.applied_text()
+                self.assertIn("get_thread_context( attrs ), drawable )", text)
+                expected_guard = version == "11.21"
+                self.assertEqual("GL_MESA_map_buffer_client_pointer entry points are missing" in text, expected_guard)
+                self.assertNotIn("Restore the client context before falling back", text)
+
+    def test_11_22_applies_thread_flags_and_client_pointer_only(self):
+        self.version("Wine version 11.22")
+        self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
+        text = self.applied_text()
+        self.assertIn("attrs.flags = 0;", text)
+        self.assertIn("GL_MESA_map_buffer_client_pointer entry points are missing", text)
+        self.assertNotIn("Restore the client context before falling back", text)
+
+    def test_11_23_applies_every_fix(self):
         self.version("Wine version 11.23")
         self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
-        changed = self.target.read_bytes()
-        self.assertNotEqual(changed, self.original)
-        self.assertTrue(FIX.apply_fix(self.source).startswith("already applied:"))
-        self.assertEqual(self.target.read_bytes(), changed)
-        self.assertFalse(list(self.source.rglob("*.bak")))
-        self.assertFalse(list(self.source.rglob("*.orig")))
-        self.assertFalse(list(self.source.rglob("*.rej")))
+        text = self.applied_text()
+        self.assertIn("attrs.flags = 0;", text)
+        self.assertIn("GL_MESA_map_buffer_client_pointer entry points are missing", text)
+        self.assertIn("Restore the client context before falling back", text)
 
-    def test_11_23_staging_suffix_is_supported(self):
-        self.version("Wine version 11.23-staging")
-        self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
+    def test_suffix_versions_are_supported(self):
+        for version in ("11.22-staging", "11.23-staging-tkg", "11.21+deb"):
+            with self.subTest(version=version):
+                self.target.write_bytes(self.original)
+                self.version("Wine version " + version)
+                self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
+
+    def test_applying_twice_is_idempotent(self):
+        for version in ("11.21", "11.22", "11.23"):
+            with self.subTest(version=version):
+                self.target.write_bytes(self.original)
+                self.version("Wine version " + version)
+                self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
+                changed = self.target.read_bytes()
+                self.assertTrue(FIX.apply_fix(self.source).startswith("already applied:"))
+                self.assertEqual(self.target.read_bytes(), changed)
+                self.assertFalse(list(self.source.rglob("*.bak")))
+                self.assertFalse(list(self.source.rglob("*.orig")))
+                self.assertFalse(list(self.source.rglob("*.rej")))
 
     def test_changed_source_is_rejected_without_partial_write(self):
         self.version("Wine version 11.23")
@@ -184,8 +237,8 @@ class VersionGateTests(unittest.TestCase):
             FIX.apply_fix(self.source)
         self.assertEqual(self.target.read_bytes(), before)
 
-    def test_missing_11_23_source_is_rejected(self):
-        self.version("Wine version 11.23")
+    def test_missing_source_is_rejected(self):
+        self.version("Wine version 11.22")
         self.target.unlink()
         with self.assertRaises(RuntimeError):
             FIX.apply_fix(self.source)
@@ -196,43 +249,26 @@ class VersionGateTests(unittest.TestCase):
             FIX.apply_fix(self.source)
         self.assertEqual(self.target.read_bytes(), self.original)
 
-
-    def test_existing_flags_patch_is_accepted(self):
+    def test_existing_older_fix_set_is_upgraded(self):
         self.version("Wine version 11.23")
-        subprocess.run(["git", "apply", str(FIX.FLAGS_PATCH)], cwd=self.source, check=True, capture_output=True)
-        self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
-        self.assertTrue(FIX.apply_fix(self.source).startswith("already applied:"))
-
-    def test_existing_swapchain_patch_is_upgraded(self):
-        self.version("Wine version 11.23")
-        subprocess.run(["git", "apply", str(FIX.PATCH)], cwd=self.source, check=True, capture_output=True)
-        self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
-        self.assertTrue(FIX.apply_fix(self.source).startswith("already applied:"))
-
-    def test_second_patch_mismatch_does_not_apply_first_patch(self):
-        self.version("Wine version 11.23")
-        self.target.write_bytes(THREAD_FIXTURE.read_bytes())
-        before = self.target.read_bytes()
-        with self.assertRaises(RuntimeError):
-            FIX.apply_fix(self.source)
-        self.assertEqual(self.target.read_bytes(), before)
-
-
-    def test_previous_11_23_fix_set_is_upgraded(self):
-        self.version("Wine version 11.23")
-        for patch in (FIX.FLAGS_PATCH, FIX.PATCH):
-            subprocess.run(["git", "apply", str(patch)], cwd=self.source,
+        for name in ("wine-11.23-opengl-context-flags.patch",
+                     "wine-11.23-opengl-swapchain-context.patch"):
+            subprocess.run(["git", "apply", str(patch(name))], cwd=self.source,
                            check=True, capture_output=True)
         self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
+        self.assertIn("GL_MESA_map_buffer_client_pointer entry points are missing", self.applied_text())
         self.assertTrue(FIX.apply_fix(self.source).startswith("already applied:"))
 
-    def test_third_patch_mismatch_leaves_other_patches_unapplied(self):
-        self.version("Wine version 11.23")
-        self.target.write_bytes(THREAD_FIXTURE.read_bytes() + FIXTURE.read_bytes())
-        before = self.target.read_bytes()
-        with self.assertRaises(RuntimeError):
-            FIX.apply_fix(self.source)
-        self.assertEqual(self.target.read_bytes(), before)
+    def test_legacy_helper_already_applied_is_accepted(self):
+        self.version("Wine version 11.21")
+        subprocess.run(["git", "apply", str(patch("wine-opengl-context-flags-legacy.patch"))],
+                       cwd=self.source, check=True, capture_output=True)
+        self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
+        self.assertTrue(FIX.apply_fix(self.source).startswith("already applied:"))
+
+    def test_newer_versions_are_best_effort(self):
+        self.version("Wine version 12.0")
+        self.assertTrue(FIX.apply_fix(self.source).startswith("applied:"))
 
 
 class CompiledRegressionTests(unittest.TestCase):

@@ -1,0 +1,37 @@
+Subject: [PATCH] win32u: Translate queried GL flags before internal context creation
+
+Initialized OpenGL 3+ contexts cache GL_CONTEXT_FLAGS in attrs.flags.
+These are not WGL creation flags: DEBUG and FORWARD_COMPATIBLE are
+reversed, while the NO_ERROR bit would request RESET_ISOLATION.
+
+Translate a local copy before creating an internal thread context.
+Keep the cached query flags and the independent no_error sharing choice
+unchanged. Preserve uninitialized and pre-3.0 creation attributes.
+
+Base: Wine 11.19 (455e3509b98a6919fd4ad1def4803e08c41c03b2).
+Covers Wine 11.19 - 11.21, where get_thread_context() still takes attrs.
+Generated-by: LLM
+
+diff --git a/dlls/win32u/opengl.c b/dlls/win32u/opengl.c
+--- a/dlls/win32u/opengl.c
++++ b/dlls/win32u/opengl.c
+@@ -513,4 +513,18 @@
+ static BOOL make_thread_context_current( struct opengl_context *root, struct opengl_drawable *drawable )
+ {
+-    return make_internal_context_current( get_thread_context( root ? root->attrs : core_attrs ), drawable );
++    struct opengl_context_attrs attrs = root ? root->attrs : core_attrs;
++
++    /* Initialized GL 3+ roots contain GL query flags, not WGL creation flags. */
++    if (root && root->initialized && attrs.major >= 3)
++    {
++        attrs.flags = 0;
++        if (root->attrs.flags & GL_CONTEXT_FLAG_DEBUG_BIT)
++            attrs.flags |= WGL_CONTEXT_DEBUG_BIT_ARB;
++        if (root->attrs.flags & GL_CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT)
++            attrs.flags |= WGL_CONTEXT_FORWARD_COMPATIBLE_BIT_ARB;
++        if (root->attrs.flags & GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT_ARB)
++            attrs.flags |= WGL_CONTEXT_ROBUST_ACCESS_BIT_ARB;
++    }
++
++    return make_internal_context_current( get_thread_context( attrs ), drawable );
+ }
