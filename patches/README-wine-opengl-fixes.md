@@ -1,12 +1,27 @@
-# Wine 11.23 OpenGL context fixes
+# Wine OpenGL context fixes (11.18+)
 
-The Wine WoW64 workflow applies `wine-11.23-opengl-context-flags.patch`,
-`wine-11.23-opengl-swapchain-context.patch`, and
-`wine-11.23-opengl-client-pointer-guard.patch` after source preparation and
-before configure. The helper reads the source `VERSION` file and only accepts Wine
-11.23 (including a staging suffix). Other versions, including 11.22, 11.23.1
-and 11.24, are left untouched. This step covers every Wine WoW64 source branch,
-including staging-tkg-fsync, which is excluded by the older flags-fix step.
+The Wine WoW64 workflow applies the OpenGL fixes after source preparation and
+before configure. `patches/apply_wine_opengl_fixes.py` reads the source
+`VERSION` file and picks only the patches whose code layout matches that
+release:
+
+| Wine version | internal context flags | client-pointer guard | swapchain cleanup |
+| --- | --- | --- | --- |
+| 11.18 | – | – | – |
+| 11.19 – 11.21 | `wine-opengl-context-flags-legacy.patch` | 11.21 only | – |
+| 11.22 | `wine-11.23-opengl-context-flags.patch` | yes | – |
+| 11.23 | `wine-11.23-opengl-context-flags.patch` | yes | `wine-11.23-opengl-swapchain-context.patch` |
+| newer | best-effort | best-effort | best-effort |
+
+Wine 11.18 is skipped because it has no `get_thread_context` helper, no
+`GL_MESA_map_buffer_client_pointer` handling, and no remote swapchain creation,
+so none of the fixes have a code path to patch. `11.19`–`11.21` receive the
+flags conversion inside `make_thread_context_current`, while `11.22` and newer
+receive it inside `get_thread_context`. Versions newer than the newest known
+layout are patched best-effort: a stale patch only produces a warning instead
+of failing the build, so new Wine releases still build. This step covers every
+Wine WoW64 source branch, including staging-tkg-fsync, which is excluded by the
+older inline flags-fix step; repeated application is detected and skipped.
 
 ## Internal context creation flags
 
@@ -43,6 +58,10 @@ mapping backend is available, Wine already limits the WoW64 client to OpenGL
 The guard does not change the host driver's extension list or unrelated Wine
 capabilities.
 
+Wine 11.19 and 11.20 are excluded because they have no
+`GL_MESA_map_buffer_client_pointer` support at all; the extension and its
+entry points first appear in 11.21.
+
 The `GL_OUT_OF_MEMORY ... needs client pointer range: not an error` message is
 part of Mesa's request for a client-memory range; it alone does not establish
 physical memory exhaustion. Compiled capability tests reproduce the unchecked
@@ -55,17 +74,23 @@ textures. If export fails, the original function exits without deleting its
 temporary texture or restoring the client context. The X11 GLX backend's texture
 export callback returns zero. The cleanup patch restores the client context,
 deletes the temporary texture, and stops GL commands when helper activation
-fails. It does not implement GLX texture export.
+fails. It does not implement GLX texture export. Wine 11.21 and 11.22 create
+remote swapchains without texture export, so the patch does not apply there.
 
 ## Application and verification
 
 ```sh
-python3 -B patches/apply_wine_11_23_opengl.py /path/to/wine-source
-python3 -B -m unittest discover -s patches/tests -p 'test_wine_11_23_opengl.py' -v
+python3 -B patches/apply_wine_opengl_fixes.py /path/to/wine-source
+python3 -B -m unittest discover -s patches/tests -p 'test_wine_opengl_fixes.py' -v
 ```
 
-All patches are checked before writing. Existing copies of either fix are
+`patches/apply_wine_11_23_opengl.py` is kept as a deprecated alias and accepts
+the same arguments.
+
+All patches are checked before writing. Existing copies of any fix are
 recognized by reverse checks, including the older inline flags patch. An
-unrecognized 11.23 source layout stops the build. No backup files are created.
-Confirming OpenGL recovery requires testing the rebuilt package on the affected
-device; the version string alone does not establish which patches are installed.
+unrecognized layout for a supported version stops the build before configure;
+an unrecognized layout for a version newer than 11.23 only warns. No backup
+files are created. Confirming OpenGL recovery requires testing the rebuilt
+package on the affected device; the version string alone does not establish
+which patches are installed.
