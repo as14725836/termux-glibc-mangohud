@@ -1,0 +1,47 @@
+Subject: [PATCH] evr: Only accept the input formats that the renderer can copy
+
+EVR's evr_render() handles ARGB32, RGB32, YUY2 and NV12, and drops every
+other subtype through a FIXME. evr_test_input_type() however delegates the
+check to the mixer input, which accepts almost any subtype, so a decoder that
+only offers e.g. YV12 can connect successfully and then never deliver a single
+frame. The result is a black video window with working audio.
+
+Reject unsupported subtypes during media type negotiation so that the graph
+tries the next format the decoder can provide, which lets the existing
+videoconvert based YUV conversion path produce a format the renderer can copy.
+
+Target: Wine 11.18 and newer; gated by the build helper.
+Generated-by: LLM
+
+--- a/dlls/evr/evr.c
++++ b/dlls/evr/evr.c
+@@ -26,6 +26,7 @@
+ #include "d3d9.h"
+ #include "mferror.h"
+ #include "mfapi.h"
++#include "vfwmsgs.h"
+ 
+ #include "initguid.h"
+ #include "dxva2api.h"
+@@ -255,6 +256,21 @@ static HRESULT evr_test_input_type(struct evr *filter, const AM_MEDIA_TYPE *mt,
+     IMFMediaType *media_type;
+     HRESULT hr = S_OK;
+ 
++    /* evr_render() can only copy ARGB32, RGB32, YUY2 and NV12 samples, so
++     * rejecting anything else here keeps the negotiation and the rendering
++     * capability in sync. Otherwise the graph successfully connects with an
++     * unsupported subtype and then silently drops every frame, which looks
++     * like a black video window with working audio (for example MPEG-1 YV12
++     * video rendered through EVR). */
++    if (!IsEqualGUID(&mt->subtype, &MFVideoFormat_ARGB32)
++            && !IsEqualGUID(&mt->subtype, &MFVideoFormat_RGB32)
++            && !IsEqualGUID(&mt->subtype, &MFVideoFormat_YUY2)
++            && !IsEqualGUID(&mt->subtype, &MFVideoFormat_NV12))
++    {
++        WARN("Rejecting unsupported input type %s.\n", debugstr_guid(&mt->subtype));
++        return VFW_E_TYPE_NOT_ACCEPTED;
++    }
++
+     if (!filter->presenter)
+         hr = evr_initialize(filter, NULL, NULL);
+ 
