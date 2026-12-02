@@ -1,0 +1,32 @@
+Subject: [PATCH] win32u: Require Mesa client-pointer entry points before enabling the extension
+
+Some GL dispatchers advertise GL_MESA_map_buffer_client_pointer but cannot
+resolve glAddClientPointerRangeMESA or glReleaseClientPointerRangeMESA.
+Wine's WoW64 mapping and context destruction paths call these pointers
+without checking them, causing access violations.
+
+Disable this internal extension capability when either entry point is
+missing, before copying capabilities to the client. This also activates
+the existing WoW64 buffer-storage/version fallback when no other mapping
+backend is available. Preserve the extension when its entry points exist.
+
+Target: Wine 11.23 only; gated by the existing build helper.
+Generated-by: LLM
+
+--- a/dlls/win32u/opengl.c
++++ b/dlls/win32u/opengl.c
+@@ -325,6 +325,14 @@
+     TRACE( "context %p attrs %s version %s\n", context, debugstr_opengl_context_attrs( &context->attrs ), str );
+
+     parse_current_extensions( context->attrs.major, context->extensions );
++
++    /* GL dispatchers may advertise the Mesa extension without resolving its entry points. */
++    if (context->extensions[GL_MESA_map_buffer_client_pointer] &&
++        (!funcs->p_glAddClientPointerRangeMESA || !funcs->p_glReleaseClientPointerRangeMESA))
++    {
++        WARN( "GL_MESA_map_buffer_client_pointer entry points are missing; using buffer mapping fallback\n" );
++        context->extensions[GL_MESA_map_buffer_client_pointer] = FALSE;
++    }
+
+     if ((client = opengl_client_context_from_client( context->client_context )))
+     {
