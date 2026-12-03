@@ -254,3 +254,25 @@ grep -F 'slow frame' winebug_log.txt | head
    视频线程不再额外提交、也不再等待上传完成。
 
 保留的调试开关：`WINE_EVR_NO_CPU_FALLBACK=1`（关回退）、`WINE_EVR_TRACE_FRAMES=1`（逐帧 enter/leave）。
+
+### 回归：SYSTEMMEM 源表面在 dxva2 blit 里被拒（黑屏有声）
+
+把上传完全交给 blit（`D3DPOOL_SYSTEMMEM` 直接当源）后实测**又变回黑屏有声**，日志：
+
+```
+warn:evr:video_mixer_termux_cpu_surface ... frame leave hr 0.   (1118 次，转换全部成功)
+warn:dxva2:video_processor_VideoProcessBlt Failed to copy sample 0, hr 0x8876086c (convert hr 0x80004001).  (1118 次)
+```
+
+即 converter 每帧都对，但 `VideoProcessBlt` -> `IDirect3DDevice9::StretchRect` 全部失败，
+渲染目标只剩 `ColorFill` 的背景色，所以黑屏但有声音。
+`termux_d3d9_stretch_sysmem` 已把“CPU 源表面”的检查收窄为 `&& src->texture`，
+说明失败发生在 wined3d 的 blit 内部（系统内存源无法在那里同步上传）。
+
+结论与最终形态：
+1. mixer 的缓存表面改回 `D3DPOOL_DEFAULT`（`D3DFMT_X8R8G8B8`），CPU 写完后直接作为源表面返回；
+   这与 DirectShow 路径一致，也是唯一验证过能出画的方式。
+2. 不再调用 `UpdateSurface`，也不做 `LockDevice`；只对源表面 `LockRect`/`UnlockRect`。
+3. 新增 `WINE_EVR_MAX_FPS`（**默认 30**，设 0 关闭上限）：超过该帧率时直接复用上一帧表面，
+   不做转换也不做新的 GPU blit，用于把锁/提交频率压下来（排查卡死与降载）。
+4. `fix_d3d9_stretchrect_sysmem.py` 保留但不再是主路径（默认池源不会触发它）。
