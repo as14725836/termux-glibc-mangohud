@@ -17,6 +17,11 @@ Two source layouts are supported:
    applications).  Set WINE_CPU_TOPOLOGY at runtime to bypass this fallback.
 configure.ac is updated when HAVE_SCHED_SETAFFINITY is absent, otherwise the
 compiled code would be guarded out.
+
+The script is applied to every wine branch built by termux-glibc-wine.yml
+(staging, staging-tkg, staging-tkg-fsync, vanilla, ge-proton,
+proton-9.0-x86_64), so both layout paths must keep the invariant above; a
+regression fails the injection instead of shipping the bug on one branch.
 """
 import io, os, re, sys
 
@@ -77,6 +82,21 @@ RETURN_OLD2 = (
 BODY = RETURN_NEW[len("    if (!env_override)\n"):]
 
 FALLBACK_ANCHOR = "static ULONG_PTR system_cpu_mask;\n"
+
+# Invariant for every branch that takes the fallback path: cpu_count /
+# peb->NumberOfProcessors must stay at the host value.  Whenever this invariant
+# is broken the build fails loudly instead of shipping a wine whose
+# GetProcessAffinityMask() intersects the host-numbered affinity mask to zero.
+COUNT_GUARD = "Keep the host CPU count."
+COUNT_SHRINK = (
+    "cpu_count = termux_cpu_affinity_count",
+    "peb->NumberOfProcessors = termux_cpu_affinity_count",
+)
+
+
+def fallback_invariants_ok(text):
+    """True when the injected fallback never shrinks the cpu count."""
+    return COUNT_GUARD in text and not any(p in text for p in COUNT_SHRINK)
 FALLBACK_HELPER = """
 /* termux_cpu_topology_from_affinity: derive legacy Wine CPU topology from affinity. */
 static int termux_cpu_affinity_active_state = -1;
@@ -234,6 +254,8 @@ def patch_fallback(text):
         out = out.replace(old_assign, new_assign, 1)
 
     if MARK not in out:
+        return text, "no-match"
+    if not fallback_invariants_ok(out):
         return text, "no-match"
     return out, "injected"
 
