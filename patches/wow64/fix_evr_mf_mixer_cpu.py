@@ -50,8 +50,8 @@ STRUCT_NEW = """    IMFSample *sample;
 
     /* @@MARK@@: cached surfaces for CPU-converted planar YUV samples. */
     IDirect3DSurface9 *termux_cpu_surface;
+    IDirect3DSurface9 *termux_upload_surface;
     UINT termux_cpu_width, termux_cpu_height;
-    DWORD termux_last_convert;
 };"""
 
 RENDER_ANCHOR = "static void video_mixer_render(struct video_mixer *mixer, IDirect3DSurface9 *rt)"
@@ -72,7 +72,7 @@ static DWORD termux_convert_ms_total;
 static unsigned int termux_convert_count;
 static int termux_fallback_disabled = -1;
 static int termux_trace_frames = -1;
-static int termux_max_fps;
+static int termux_upload_broken;
 
 static void termux_read_env(void)
 {
@@ -85,16 +85,6 @@ static void termux_read_env(void)
     termux_fallback_disabled = env && *env && *env != '0';
     env = getenv("WINE_EVR_TRACE_FRAMES");
     termux_trace_frames = env && *env && *env != '0';
-    /* Parse by hand: mixer.c does not include stdlib.h for atoi().
-     * Default cap is 30 fps: it halves the default-pool LockRect/upload cycles on
-     * handheld GPUs. WINE_EVR_MAX_FPS=0 disables the cap. */
-    termux_max_fps = 30;
-    if ((env = getenv("WINE_EVR_MAX_FPS")))
-    {
-        termux_max_fps = 0;
-        while (*env >= '0' && *env <= '9')
-            termux_max_fps = termux_max_fps * 10 + (*env++ - '0');
-    }
 }
 
 
@@ -166,33 +156,84 @@ static void termux_mixer_yuv_to_rgb32(BYTE *dst, UINT dst_pitch, const BYTE *y_p
 static HRESULT video_mixer_termux_create_surfaces(IDirect3DDevice9 *device,
         struct input_stream *stream, UINT width, UINT height)
 {
-    IDirect3DSurface9 *cpu_surface = NULL;
+    IDirect3DSurface9 *cpu_surface = NULL, *gpu_surface = NULL;
     HRESULT hr;
 
     if (stream->termux_cpu_width == width && stream->termux_cpu_height == height
-            && stream->termux_cpu_surface)
+            && stream->termux_cpu_surface && stream->termux_upload_surface)
         return S_OK;
-
     if (stream->termux_cpu_surface)
         IDirect3DSurface9_Release(stream->termux_cpu_surface);
+    if (stream->termux_upload_surface)
+        IDirect3DSurface9_Release(stream->termux_upload_surface);
     stream->termux_cpu_surface = NULL;
+    stream->termux_upload_surface = NULL;
     stream->termux_cpu_width = stream->termux_cpu_height = 0;
-
-    /* @@MARK@@: the surface has to live in D3DPOOL_DEFAULT: dxva2's VideoProcessBlt hands
-     * every sample to d3d9 StretchRect and wined3d rejects a system memory source there
-     * (0x8876086c), which just leaves the render target black. The DirectShow path also
-     * feeds default pool surfaces. */
+    /* @@MARK@@: the CPU only ever writes into system memory. A per frame LockRect on a
+     * default pool surface is what eventually wedges the process (every thread parked in
+     * futex_wait), so the default pool surface is now only a blit destination. */
     if (FAILED(hr = IDirect3DDevice9_CreateOffscreenPlainSurface(device, width, height,
-            D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &cpu_surface, NULL)))
+            D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &cpu_surface, NULL)))
     {
         WARN("@@MARK@@: failed to create %ux%u system memory surface, hr %#lx.\\n", width, height, hr);
         return hr;
     }
-
+    if (FAILED(hr = IDirect3DDevice9_CreateOffscreenPlainSurface(device, width, height,
+            D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &gpu_surface, NULL)))
+    {
+        WARN("@@MARK@@: no default pool surface, hr %#lx; blit upload unavailable.\\n", hr);
+        stream->termux_cpu_surface = cpu_surface;
+        stream->termux_cpu_width = width;
+        stream->termux_cpu_height = height;
+        return S_OK;
+    }
     stream->termux_cpu_surface = cpu_surface;
+    stream->termux_upload_surface = gpu_surface;
     stream->termux_cpu_width = width;
     stream->termux_cpu_height = height;
     return S_OK;
+}
+
+static HRESULT video_mixer_termux_write(IDirect3DSurface9 *surface, const BYTE *data, LONG pitch,
+        UINT width, UINT height, DWORD fourcc)
+{
+    D3DLOCKED_RECT locked_rect;
+    HRESULT hr;
+
+    if (FAILED(hr = IDirect3DSurface9_LockRect(surface, &locked_rect, NULL, 0)))
+        return hr;
+    termux_yuv_init_luts();
+    if (fourcc == MAKEFOURCC('I','4','2','0'))
+        termux_mixer_yuv_to_rgb32(locked_rect.pBits, locked_rect.Pitch, data,
+                data + pitch * height, data + pitch * height + (pitch / 2) * (height / 2),
+                width, height, pitch, pitch / 2);
+    else
+        termux_mixer_yuv_to_rgb32(locked_rect.pBits, locked_rect.Pitch, data,
+                data + pitch * height + (pitch / 2) * (height / 2), data + pitch * height,
+                width, height, pitch, pitch / 2);
+    IDirect3DSurface9_UnlockRect(surface);
+    return S_OK;
+}
+
+static HRESULT video_mixer_termux_blit_upload(IDirect3DDevice9 *device, struct input_stream *stream,
+        UINT width, UINT height)
+{
+    RECT rect = {0, 0, width, height};
+    D3DSURFACE_DESC src_desc, dst_desc;
+    HRESULT hr;
+
+    if (termux_upload_broken || !stream->termux_upload_surface)
+        return E_FAIL;
+    if (SUCCEEDED(hr = IDirect3DDevice9_StretchRect(device, stream->termux_cpu_surface, &rect,
+            stream->termux_upload_surface, &rect, D3DTEXF_NONE)))
+        return S_OK;
+    termux_upload_broken = 1;
+    IDirect3DSurface9_GetDesc(stream->termux_cpu_surface, &src_desc);
+    IDirect3DSurface9_GetDesc(stream->termux_upload_surface, &dst_desc);
+    WARN("@@MARK@@: blit upload failed, hr %#lx (src %ux%u fmt %#x pool %u -> dst %ux%u fmt %#x pool %u).\\n",
+            hr, src_desc.Width, src_desc.Height, (unsigned int)src_desc.Format, (unsigned int)src_desc.Pool,
+            dst_desc.Width, dst_desc.Height, (unsigned int)dst_desc.Format, (unsigned int)dst_desc.Pool);
+    return hr;
 }
 
 static HRESULT video_mixer_termux_cpu_surface(IDirect3DSurface9 *rt, struct input_stream *stream,
@@ -201,7 +242,6 @@ static HRESULT video_mixer_termux_cpu_surface(IDirect3DSurface9 *rt, struct inpu
     IMFMediaBuffer *buffer = NULL;
     IMF2DBuffer *buffer_2d = NULL;
     IDirect3DDevice9 *device = NULL;
-    D3DLOCKED_RECT locked_rect;
     GUID subtype;
     DWORD fourcc;
     UINT width = 0, height = 0;
@@ -212,12 +252,9 @@ static HRESULT video_mixer_termux_cpu_surface(IDirect3DSurface9 *rt, struct inpu
     HRESULT hr;
 
     *surface = NULL;
-
     termux_read_env();
-    /* @@MARK@@: kill switch for A/B testing: WINE_EVR_NO_CPU_FALLBACK=1 disables the fallback. */
     if (termux_fallback_disabled)
         return E_FAIL;
-
     if (!stream->media_type || !stream->sample)
         return E_FAIL;
     if (FAILED(hr = IMFMediaType_GetGUID(stream->media_type, &MF_MT_SUBTYPE, &subtype)))
@@ -231,17 +268,14 @@ static HRESULT video_mixer_termux_cpu_surface(IDirect3DSurface9 *rt, struct inpu
     height = frame_size;
     if (!width || !height)
         return E_FAIL;
-
     if (termux_trace_frames)
         WARN("@@MARK@@: frame enter %ux%u format %#x.\\n", width, height, (unsigned int)fourcc);
-
     if (FAILED(hr = IMFSample_GetBufferByIndex(stream->sample, 0, &buffer)))
         return hr;
     hr = IMFMediaBuffer_QueryInterface(buffer, &IID_IMF2DBuffer, (void **)&buffer_2d);
     IMFMediaBuffer_Release(buffer);
     if (FAILED(hr))
         return hr;
-
     /* Reuse the render target's device instead of locking the device manager every frame. */
     if (FAILED(hr = IDirect3DSurface9_GetDevice(rt, &device)))
     {
@@ -254,71 +288,53 @@ static HRESULT video_mixer_termux_cpu_surface(IDirect3DSurface9 *rt, struct inpu
         IMF2DBuffer_Release(buffer_2d);
         return hr;
     }
-    /* @@MARK@@: optional frame rate cap (WINE_EVR_MAX_FPS, 0 = unlimited). Above the cap we
-     * reuse the cached surface instead of converting and blitting again, which bounds the
-     * number of GPU lock/blit cycles per second. */
-    if (termux_max_fps && stream->termux_last_convert)
-    {
-        DWORD termux_now = GetTickCount();
-
-        if (termux_now - stream->termux_last_convert < 1000u / (DWORD)termux_max_fps)
-        {
-            IDirect3DSurface9_AddRef(stream->termux_cpu_surface);
-            *surface = stream->termux_cpu_surface;
-            IDirect3DDevice9_Release(device);
-            IMF2DBuffer_Release(buffer_2d);
-            return S_OK;
-        }
-    }
-
     if (FAILED(hr = IMF2DBuffer_Lock2D(buffer_2d, &data, &pitch)))
     {
         IDirect3DDevice9_Release(device);
         IMF2DBuffer_Release(buffer_2d);
         return hr;
     }
-
-    if (FAILED(hr = IDirect3DSurface9_LockRect(stream->termux_cpu_surface, &locked_rect, NULL, 0)))
-        goto done;
-
-    termux_yuv_init_luts();
     convert_start = GetTickCount();
-
-    if (fourcc == MAKEFOURCC('I','4','2','0'))
-        termux_mixer_yuv_to_rgb32(locked_rect.pBits, locked_rect.Pitch, data,
-                data + pitch * height, data + pitch * height + (pitch / 2) * (height / 2),
-                width, height, pitch, pitch / 2);
-    else
-        termux_mixer_yuv_to_rgb32(locked_rect.pBits, locked_rect.Pitch, data,
-                data + pitch * height + (pitch / 2) * (height / 2), data + pitch * height,
-                width, height, pitch, pitch / 2);
-
-    IDirect3DSurface9_UnlockRect(stream->termux_cpu_surface);
-    stream->termux_last_convert = GetTickCount();
-
-    IDirect3DSurface9_AddRef(stream->termux_cpu_surface);
-    *surface = stream->termux_cpu_surface;
-
+    hr = E_FAIL;
+    if (SUCCEEDED(video_mixer_termux_write(stream->termux_cpu_surface, data, pitch, width, height, fourcc))
+            && SUCCEEDED(video_mixer_termux_blit_upload(device, stream, width, height)))
+    {
+        IDirect3DSurface9_AddRef(stream->termux_upload_surface);
+        *surface = stream->termux_upload_surface;
+        hr = S_OK;
+    }
+    else if (stream->termux_upload_surface
+            && SUCCEEDED(hr = video_mixer_termux_write(stream->termux_upload_surface, data, pitch,
+                    width, height, fourcc)))
+    {
+        IDirect3DSurface9_AddRef(stream->termux_upload_surface);
+        *surface = stream->termux_upload_surface;
+    }
+    else if (!stream->termux_upload_surface)
+    {
+        IDirect3DSurface9_AddRef(stream->termux_cpu_surface);
+        *surface = stream->termux_cpu_surface;
+        hr = S_OK;
+    }
     convert_elapsed = GetTickCount() - convert_start;
     termux_convert_ms_total += convert_elapsed;
     if (!termux_convert_period_start)
         termux_convert_period_start = convert_start;
     if (convert_elapsed > TERMUX_CONVERT_SLOW_MS)
-        WARN("@@MARK@@: slow frame, convert + upload took %lu ms.\\n", (unsigned long)convert_elapsed);
-    if (!(++termux_convert_count % TERMUX_CONVERT_LOG_INTERVAL))
+        WARN("@@MARK@@: slow frame %lu ms.\\n", (unsigned long)convert_elapsed);
+    termux_convert_count++;
+    if (!(termux_convert_count % TERMUX_CONVERT_LOG_INTERVAL))
     {
         period = GetTickCount() - termux_convert_period_start;
-        WARN("@@MARK@@: %u frames, cpu convert %.1f ms/frame, interval %.1f ms (%.1f fps).\\n",
+        WARN("@@MARK@@: %u frames, convert+upload %.1f ms/frame, interval %.1f ms (%.1f fps), upload %s.\\n",
                 termux_convert_count, (double)termux_convert_ms_total / termux_convert_count,
                 (double)period / termux_convert_count,
-                period ? 1000.0 * termux_convert_count / (double)period : 0.0);
+                period ? 1000.0 * termux_convert_count / (double)period : 0.0,
+                termux_upload_broken ? "default-pool" : "blit");
         termux_convert_ms_total = 0;
         termux_convert_count = 0;
         termux_convert_period_start = GetTickCount();
     }
-    hr = S_OK;
-
-done:
     if (FAILED(hr))
         WARN("@@MARK@@: conversion failed for %ux%u, hr %#lx.\\n", width, height, hr);
     if (termux_trace_frames)

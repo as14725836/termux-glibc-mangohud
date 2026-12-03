@@ -114,10 +114,13 @@ class PatchTests(unittest.TestCase):
         self.assertIn("if (FAILED(termux_hr))", text)
         self.assertIn("break;", text)
         self.assertNotIn("IDirect3DDevice9_UpdateSurface(", text)
-        # System memory sources are rejected by dxva2 -> d3d9 StretchRect (0x8876086c),
-        # so the cached surface must stay in the default pool.
+        # Pixels are written into system memory and uploaded with a single GPU blit; the
+        # default pool surface must never be locked per frame (that is what wedges us).
+        self.assertIn("D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM", text)
         self.assertIn("D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT", text)
-        self.assertNotIn("D3DPOOL_SYSTEMMEM", text)
+        self.assertIn("termux_upload_surface", text)
+        self.assertIn("IDirect3DDevice9_StretchRect(device, stream->termux_cpu_surface", text)
+        self.assertIn("blit upload failed", text)
 
     def test_cpu_surface_uses_default_pool_rgb32(self):
         self.patch()
@@ -126,12 +129,11 @@ class PatchTests(unittest.TestCase):
         self.assertIn("MAKEFOURCC('I','4','2','0')", text)
         self.assertIn("TERMUX_YUV_LUT_SIZE", text)
         self.assertIn("termux_yuv_pixel", text)
-        self.assertIn("cpu convert", text)
+        self.assertIn("convert+upload", text)
         self.assertIn("WINE_EVR_NO_CPU_FALLBACK", text)
         self.assertIn("frame enter", text)
         self.assertIn("frame leave", text)
-        self.assertIn("WINE_EVR_MAX_FPS", text)
-        self.assertIn("termux_last_convert", text)
+        self.assertNotIn("WINE_EVR_MAX_FPS", text)
 
     def test_clear_types_releases_surface(self):
         self.patch()
