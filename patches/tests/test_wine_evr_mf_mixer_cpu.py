@@ -125,6 +125,9 @@ class PatchTests(unittest.TestCase):
         self.assertIn("TERMUX_YUV_LUT_SIZE", text)
         self.assertIn("termux_yuv_pixel", text)
         self.assertIn("cpu convert", text)
+        self.assertIn("WINE_EVR_NO_CPU_FALLBACK", text)
+        self.assertIn("frame enter", text)
+        self.assertIn("frame leave", text)
 
     def test_clear_types_releases_surface(self):
         self.patch()

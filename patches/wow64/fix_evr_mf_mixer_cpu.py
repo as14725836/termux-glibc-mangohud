@@ -70,6 +70,22 @@ static BOOL termux_yuv_lut_ready;
 static DWORD termux_convert_period_start;
 static DWORD termux_convert_ms_total;
 static unsigned int termux_convert_count;
+static int termux_fallback_disabled = -1;
+static int termux_trace_frames = -1;
+
+static void termux_read_env(void)
+{
+    const char *env;
+
+    if (termux_fallback_disabled >= 0)
+        return;
+
+    env = getenv("WINE_EVR_NO_CPU_FALLBACK");
+    termux_fallback_disabled = env && *env && *env != '0';
+    env = getenv("WINE_EVR_TRACE_FRAMES");
+    termux_trace_frames = env && *env && *env != '0';
+}
+
 
 static void termux_yuv_init_luts(void)
 {
@@ -194,6 +210,11 @@ static HRESULT video_mixer_termux_cpu_surface(IDirect3DSurface9 *rt, struct inpu
 
     *surface = NULL;
 
+    termux_read_env();
+    /* @@MARK@@: kill switch for A/B testing: WINE_EVR_NO_CPU_FALLBACK=1 disables the fallback. */
+    if (termux_fallback_disabled)
+        return E_FAIL;
+
     if (!stream->media_type || !stream->sample)
         return E_FAIL;
     if (FAILED(hr = IMFMediaType_GetGUID(stream->media_type, &MF_MT_SUBTYPE, &subtype)))
@@ -207,6 +228,9 @@ static HRESULT video_mixer_termux_cpu_surface(IDirect3DSurface9 *rt, struct inpu
     height = frame_size;
     if (!width || !height)
         return E_FAIL;
+
+    if (termux_trace_frames)
+        WARN("@@MARK@@: frame enter %ux%u format %#x.\\n", width, height, (unsigned int)fourcc);
 
     if (FAILED(hr = IMFSample_GetBufferByIndex(stream->sample, 0, &buffer)))
         return hr;
@@ -281,6 +305,8 @@ static HRESULT video_mixer_termux_cpu_surface(IDirect3DSurface9 *rt, struct inpu
 done:
     if (FAILED(hr))
         WARN("@@MARK@@: conversion failed for %ux%u, hr %#lx.\\n", width, height, hr);
+    if (termux_trace_frames)
+        WARN("@@MARK@@: frame leave hr %#lx.\\n", hr);
     IMF2DBuffer_Unlock2D(buffer_2d);
     IMF2DBuffer_Release(buffer_2d);
     IDirect3DDevice9_Release(device);
