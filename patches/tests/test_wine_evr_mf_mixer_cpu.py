@@ -131,6 +131,27 @@ class PatchTests(unittest.TestCase):
         self.assertIn("if (mixer->inputs[i].termux_cpu_surface)", text)
         self.assertIn("IDirect3DSurface9_Release(mixer->inputs[i].termux_cpu_surface);", text)
 
+    def test_no_unterminated_string_literal(self):
+        """Regression: the injected WARN format strings must keep a real \n escape.
+
+        A single backslash in the injector produced a raw newline inside the C
+        string literal and broke the whole build with
+        "missing terminating " character".
+        """
+        self.patch()
+        for number, line in enumerate(self.target.read_text().splitlines(), 1):
+            quotes = 0
+            i = 0
+            while i < len(line):
+                char = line[i]
+                if char == chr(92):
+                    i += 2
+                    continue
+                if char == chr(34):
+                    quotes += 1
+                i += 1
+            self.assertEqual(quotes % 2, 0, "line %u: %s" % (number, line))
+
     def test_idempotent(self):
         self.assertEqual(self.patch(), "patched")
         once = self.target.read_text()

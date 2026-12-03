@@ -230,7 +230,7 @@ static HRESULT video_mixer_termux_cpu_surface(struct video_mixer *mixer, struct 
         DWORD now = GetTickCount();
         unsigned int period = now - termux_convert_period_start;
 
-        WARN("@@MARK@@: %u frames, cpu convert %.1f ms/frame, interval %.1f ms (%.1f fps).\n",
+        WARN("@@MARK@@: %u frames, cpu convert %.1f ms/frame, interval %.1f ms (%.1f fps).\\n",
                 termux_convert_count, (double)termux_convert_ms_total / termux_convert_count,
                 (double)period / termux_convert_count,
                 period ? 1000.0 * termux_convert_count / (double)period : 0.0);
