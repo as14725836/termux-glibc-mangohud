@@ -498,6 +498,25 @@ jobs:
               *)        echo "ERROR: CPU topology affinity injection failed (proton: $PROTON_BRANCH): $_out" >&2; exit 1 ;;
             esac
           fi
+          # winex11 虚拟桌面（as14725836/wine@7cc6cb88 + 245b18a）
+          # 1) 桌面窗口不再被误判为全屏：保留标题栏与最小化/最大化/关闭按钮，
+          #    并给桌面窗口中性 WM_CLASS，避免 WM 对 steam_proton 类的规则去边框。
+          # 2) 整屏 ClipCursor / SetCapture 不再留下覆盖整个 X 屏幕的指针抓取，
+          #    否则窗口外的界面收不到触屏事件（抓取泄漏时整块屏幕无响应）。
+          # 注入器按锚点匹配，兼容 Proton 9（X11DRV_init_desktop(win)、无 xinput2_rawinput）
+          # 与 Proton 10/11 两种布局，重复执行幂等。
+          _inj="$GITHUB_WORKSPACE/patches/inject_winex11_virtual_desktop.py"
+          if [ -f "$_inj" ] && [ -d dlls/winex11.drv ]; then
+            _out="$(python3 "$_inj" "$PWD" 2>&1)" || _out="error"
+            printf '%s\n' "$_out"
+            _res="$(printf '%s\n' "$_out" | tail -n 1)"
+            case "$_res" in
+              injected) echo "OK: winex11 virtual desktop patches injected (proton: $PROTON_BRANCH)" ;;
+              already)  echo "OK(already): winex11 virtual desktop patches present (proton: $PROTON_BRANCH)" ;;
+              partial)  echo "WARN: winex11 virtual desktop patches partially applied (proton: $PROTON_BRANCH): $_out" ;;
+              *)        echo "WARN: winex11 virtual desktop injection skipped (proton: $PROTON_BRANCH): $_out" ;;
+            esac
+          fi
           echo "DWPROTON_TERMUX_STATUS=disabled" >> "$GITHUB_ENV"
           echo "DWPROTON_FSYNC_STATUS=unchanged" >> "$GITHUB_ENV"
           echo "DWPROTON_ESYNC_STATUS=unchanged" >> "$GITHUB_ENV"
