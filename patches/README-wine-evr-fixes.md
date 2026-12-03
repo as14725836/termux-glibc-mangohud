@@ -186,3 +186,30 @@ warn:evr:termux_evr_mf_mixer_cpu: 120 frames, cpu convert 7.2 ms/frame, interval
 - `cpu convert` 大（接近或超过一帧预算）→ 继续优化转换循环（多线程/跳采样）；
 - `cpu convert` 很小但 `interval` 很大 → 瓶颈不在转换，去查解码（gstreamer）或
   播放端 `StretchRect`/present 的等待。
+
+### 修正：直接 LockRect 默认池表面会卡死（`bbd1493` + 本次）
+
+上一版直接把 RGB32 写成 `D3DPOOL_DEFAULT` 表面（每帧 `LockRect` 写显存）。实测效果是
+“流畅但会卡死”，原因在于：
+
+- `D3DPOOL_DEFAULT` 表面 `LockRect` 会要求 wined3d 把 GPU 表面映射到 CPU，
+  在 Zink/Turnip 下会和 GL 线程抢同一把锁，偶发整进程挂住；
+- 同时每帧还 `LockDevice`/`UnlockDevice` 一次，与 presenter 自己的设备锁产生交互。
+
+现在改成：
+
+1. 转换写进 `D3DPOOL_SYSTEMMEM` 表面（纯 CPU 内存，不碰 GPU 映射）；
+2. 用 `IDirect3DDevice9::UpdateSurface` 把数据上传到缓存的 `D3DPOOL_DEFAULT` 表面，
+   作为 `SrcSurface` 交给 `StretchRect`（d3d9 明确拒绝 SYSTEMMEM 源表面）；
+3. 设备句柄直接用 `IDirect3DSurface9::GetDevice(rt)` 拿，不再 `LockDevice`；
+4. 每帧只记录耗时，单帧超过 80 ms 打一条 `slow frame` WARN，便于定位卡顿点。
+
+新一轮日志看这几条：
+
+```
+grep -F 'termux_evr_mf_mixer_cpu' winebug_log.txt | tail
+grep -F 'slow frame' winebug_log.txt | head
+```
+
+- 有 `slow frame`：转换/上传偶发变慢，看数值是转换还是上传；
+- 完全没有新日志且画面静止：进程已经挂住，下一步用 `winedbg` / `proton` 线程栈定位。

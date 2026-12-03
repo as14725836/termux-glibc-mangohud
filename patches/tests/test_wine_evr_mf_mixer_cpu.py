@@ -104,16 +104,17 @@ class PatchTests(unittest.TestCase):
         text = self.target.read_text()
         self.assertEqual(text.count("static HRESULT video_mixer_termux_cpu_surface("), 1)
         self.assertEqual(text.count("static void termux_mixer_yuv_to_rgb32("), 1)
-        self.assertLess(text.index("video_mixer_termux_cpu_surface(struct video_mixer"),
+        self.assertLess(text.index("video_mixer_termux_cpu_surface(IDirect3DSurface9 *rt"),
                         text.index("static void video_mixer_render("))
 
     def test_fallback_keeps_hard_failure(self):
         self.patch()
         text = self.target.read_text()
-        self.assertIn("termux_hr = video_mixer_termux_cpu_surface(mixer, stream, &surface);", text)
+        self.assertIn("termux_hr = video_mixer_termux_cpu_surface(rt, stream, &surface);", text)
         self.assertIn("if (FAILED(termux_hr))", text)
         self.assertIn("break;", text)
-        self.assertIn("using CPU-converted RGB32 surface for stream %u", text)
+        self.assertIn("IDirect3DDevice9_UpdateSurface", text)
+        self.assertIn("D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM", text)
 
     def test_cpu_surface_uses_default_pool_rgb32(self):
         self.patch()
@@ -130,6 +131,7 @@ class PatchTests(unittest.TestCase):
         text = self.target.read_text()
         self.assertIn("if (mixer->inputs[i].termux_cpu_surface)", text)
         self.assertIn("IDirect3DSurface9_Release(mixer->inputs[i].termux_cpu_surface);", text)
+        self.assertIn("IDirect3DSurface9_Release(mixer->inputs[i].termux_gpu_surface);", text)
 
     def test_no_unterminated_string_literal(self):
         """Regression: the injected WARN format strings must keep a real \n escape.

@@ -15,20 +15,23 @@ video_mixer_get_sample_surface() 通过 IMFGetService(MR_BUFFER_SERVICE) 取
 IDirect3DSurface9，2D 内存缓冲的 GetService 直接返回 E_NOTIMPL(0x80004001)，
 于是 mixer 拿不到源表面，presenter 也就一直拿不到可呈现的帧 —— 结果就是黑屏有声。
 
-另外 Wine 的 IDirectXVideoProcessor::VideoProcessBlt 实现只是 StretchRect，
-不做格式转换；所以只要源表面是 RGB32(X8R8G8B8)，StretchRect 到 RGB32 渲染目标即可
-正常出图（缩放也由 StretchRect 完成）。
-
 改动（dlls/evr/mixer.c）：
-  1) struct input_stream 增加 termux_cpu_surface / 宽 / 高 缓存字段；
-  2) 新增 CPU 转换 helper：把 I420/YV12 的 2D 内存缓冲转成 X8R8G8B8 离屏表面
-     （YUV->RGB32 用 BT.601 有限范围整数运算），并按尺寸缓存复用表面。
-     注意表面必须是 D3DPOOL_DEFAULT：d3d9 的 CreateOffscreenPlainSurface 会给它加
-     MAP_R|MAP_W（可以 LockRect 写入），而 StretchRect 会拒绝带 CPU 访问标志的
-     SYSTEMMEM 表面；用 SYSTEMMEM 会导致 blit 阶段再次失败；
-  3) video_mixer_render() 在 GetSourceSurface 失败时先尝试 CPU 回退，再决定 break；
-  4) video_mixer_clear_types() 释放缓存的 CPU 表面。
-日志标记：termux_evr_mf_mixer_cpu，可用 grep 直接确认是否走到 CPU 回退。
+  1) struct input_stream 增加 CPU/GPU 两张缓存表面与尺寸字段；
+  2) 新增 CPU 转换 helper（LUT 查表 + 两像素共用色度）：把 I420/YV12 的 2D 内存缓冲
+     写进 SYSTEMMEM 的 X8R8G8B8 表面（纯内存写入，不做 GPU 回读），再用
+     IDirect3DDevice9::UpdateSurface 上传到缓存的 D3DPOOL_DEFAULT 表面；
+  3) video_mixer_render() 在 GetSourceSurface 失败时先走该回退，仍失败才 break；
+  4) video_mixer_clear_types() 释放两张缓存表面。
+
+为什么不直接往 D3DPOOL_DEFAULT 表面 LockRect（上一版做法）：
+  DEFAULT 表面虽然能 LockRect，但每帧都要求 wined3d 把 GPU 表面映射到 CPU，
+  在 Zink/Turnip 上会与 GL 线程抢锁，实测偶发整游戏卡死；改成
+  SYSTEMMEM 写 + UpdateSurface 上传后，CPU 侧只写普通内存，上传由 wined3d 排队。
+  另外设备句柄直接从渲染目标 GetDevice 拿，不再 LockDevice/UnlockDevice，
+  避免与 presenter 的设备锁产生交互。
+
+日志标记：termux_evr_mf_mixer_cpu，可用 grep 直接确认是否走到 CPU 回退；
+每 60 帧输出一条 cpu convert / interval / fps 统计。
 
 用法: python3 fix_evr_mf_mixer_cpu.py <wine-source-root>
 """
@@ -45,8 +48,9 @@ STRUCT_ANCHOR = """    IMFSample *sample;
 STRUCT_NEW = """    IMFSample *sample;
     unsigned int sample_requested : 1;
 
-    /* @@MARK@@: cached RGB32 surface for CPU-converted planar YUV samples. */
+    /* @@MARK@@: cached surfaces for CPU-converted planar YUV samples. */
     IDirect3DSurface9 *termux_cpu_surface;
+    IDirect3DSurface9 *termux_gpu_surface;
     UINT termux_cpu_width, termux_cpu_height;
 };"""
 
@@ -54,9 +58,11 @@ RENDER_ANCHOR = "static void video_mixer_render(struct video_mixer *mixer, IDire
 
 HELPER = """/* @@MARK@@: planar YUV samples (I420/YV12) cannot be exposed as IDirect3DSurface9, so the
  * mixer's StretchRect path fails with E_NOTIMPL and the video stays black. Convert such
- * samples into an RGB32 system-memory surface on the CPU and let StretchRect do the rest. */
+ * samples into an RGB32 surface on the CPU and let StretchRect do the rest. */
 #define TERMUX_YUV_LUT_SIZE       2048
 #define TERMUX_YUV_LUT_BIAS       1024
+#define TERMUX_CONVERT_LOG_INTERVAL 60
+#define TERMUX_CONVERT_SLOW_MS    80
 static BYTE termux_yuv_lut_r[TERMUX_YUV_LUT_SIZE];
 static BYTE termux_yuv_lut_g[TERMUX_YUV_LUT_SIZE];
 static BYTE termux_yuv_lut_b[TERMUX_YUV_LUT_SIZE];
@@ -130,7 +136,47 @@ static void termux_mixer_yuv_to_rgb32(BYTE *dst, UINT dst_pitch, const BYTE *y_p
     }
 }
 
-static HRESULT video_mixer_termux_cpu_surface(struct video_mixer *mixer, struct input_stream *stream,
+static HRESULT video_mixer_termux_create_surfaces(IDirect3DDevice9 *device,
+        struct input_stream *stream, UINT width, UINT height)
+{
+    IDirect3DSurface9 *cpu_surface = NULL, *gpu_surface = NULL;
+    HRESULT hr;
+
+    if (stream->termux_cpu_width == width && stream->termux_cpu_height == height
+            && stream->termux_cpu_surface && stream->termux_gpu_surface)
+        return S_OK;
+
+    if (stream->termux_cpu_surface)
+        IDirect3DSurface9_Release(stream->termux_cpu_surface);
+    if (stream->termux_gpu_surface)
+        IDirect3DSurface9_Release(stream->termux_gpu_surface);
+    stream->termux_cpu_surface = NULL;
+    stream->termux_gpu_surface = NULL;
+    stream->termux_cpu_width = stream->termux_cpu_height = 0;
+
+    if (FAILED(hr = IDirect3DDevice9_CreateOffscreenPlainSurface(device, width, height,
+            D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &cpu_surface, NULL)))
+    {
+        WARN("@@MARK@@: failed to create %ux%u system memory surface, hr %#lx.\\n", width, height, hr);
+        return hr;
+    }
+    /* SrcSurface has to stay in the default pool: d3d9 rejects SYSTEMMEM sources in StretchRect. */
+    if (FAILED(hr = IDirect3DDevice9_CreateOffscreenPlainSurface(device, width, height,
+            D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &gpu_surface, NULL)))
+    {
+        WARN("@@MARK@@: failed to create %ux%u RGB32 surface, hr %#lx.\\n", width, height, hr);
+        IDirect3DSurface9_Release(cpu_surface);
+        return hr;
+    }
+
+    stream->termux_cpu_surface = cpu_surface;
+    stream->termux_gpu_surface = gpu_surface;
+    stream->termux_cpu_width = width;
+    stream->termux_cpu_height = height;
+    return S_OK;
+}
+
+static HRESULT video_mixer_termux_cpu_surface(IDirect3DSurface9 *rt, struct input_stream *stream,
         IDirect3DSurface9 **surface)
 {
     IMFMediaBuffer *buffer = NULL;
@@ -143,7 +189,7 @@ static HRESULT video_mixer_termux_cpu_surface(struct video_mixer *mixer, struct 
     UINT64 frame_size;
     BYTE *data = NULL;
     LONG pitch = 0;
-    DWORD convert_start, convert_elapsed;
+    DWORD convert_start, convert_elapsed, period;
     HRESULT hr;
 
     *surface = NULL;
@@ -169,36 +215,24 @@ static HRESULT video_mixer_termux_cpu_surface(struct video_mixer *mixer, struct 
     if (FAILED(hr))
         return hr;
 
-    if (FAILED(hr = video_mixer_get_d3d_device(mixer, &device)))
+    /* Reuse the render target's device instead of locking the device manager every frame. */
+    if (FAILED(hr = IDirect3DSurface9_GetDevice(rt, &device)))
     {
         IMF2DBuffer_Release(buffer_2d);
         return hr;
     }
+    if (FAILED(hr = video_mixer_termux_create_surfaces(device, stream, width, height)))
+    {
+        IDirect3DDevice9_Release(device);
+        IMF2DBuffer_Release(buffer_2d);
+        return hr;
+    }
+
     if (FAILED(hr = IMF2DBuffer_Lock2D(buffer_2d, &data, &pitch)))
     {
+        IDirect3DDevice9_Release(device);
         IMF2DBuffer_Release(buffer_2d);
-        IDirect3DDeviceManager9_UnlockDevice(mixer->device_manager, mixer->device_handle, FALSE);
         return hr;
-    }
-
-    if (!stream->termux_cpu_surface || stream->termux_cpu_width != width
-            || stream->termux_cpu_height != height)
-    {
-        if (stream->termux_cpu_surface)
-            IDirect3DSurface9_Release(stream->termux_cpu_surface);
-        stream->termux_cpu_surface = NULL;
-        stream->termux_cpu_width = stream->termux_cpu_height = 0;
-
-        /* D3DPOOL_DEFAULT 的离屏表面在 d3d9 里额外拿到 MAP_R|MAP_W，可以 LockRect；
-         * 而 SYSTEMMEM 表面会被 StretchRect 直接拒绝（Source resource is not in DEFAULT pool）。 */
-        if (FAILED(hr = IDirect3DDevice9_CreateOffscreenPlainSurface(device, width, height,
-                D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &stream->termux_cpu_surface, NULL)))
-        {
-            WARN("@@MARK@@: failed to create %ux%u RGB32 surface, hr %#lx.\\n", width, height, hr);
-            goto done;
-        }
-        stream->termux_cpu_width = width;
-        stream->termux_cpu_height = height;
     }
 
     if (FAILED(hr = IDirect3DSurface9_LockRect(stream->termux_cpu_surface, &locked_rect, NULL, 0)))
@@ -217,32 +251,39 @@ static HRESULT video_mixer_termux_cpu_surface(struct video_mixer *mixer, struct 
                 width, height, pitch, pitch / 2);
 
     IDirect3DSurface9_UnlockRect(stream->termux_cpu_surface);
-    IDirect3DSurface9_AddRef(stream->termux_cpu_surface);
-    *surface = stream->termux_cpu_surface;
-    hr = S_OK;
+
+    if (FAILED(hr = IDirect3DDevice9_UpdateSurface(device, stream->termux_cpu_surface, NULL,
+            stream->termux_gpu_surface, NULL)))
+        goto done;
+
+    IDirect3DSurface9_AddRef(stream->termux_gpu_surface);
+    *surface = stream->termux_gpu_surface;
 
     convert_elapsed = GetTickCount() - convert_start;
     termux_convert_ms_total += convert_elapsed;
     if (!termux_convert_period_start)
         termux_convert_period_start = convert_start;
-    if (!(++termux_convert_count % 60))
+    if (convert_elapsed > TERMUX_CONVERT_SLOW_MS)
+        WARN("@@MARK@@: slow frame, convert + upload took %lu ms.\\n", (unsigned long)convert_elapsed);
+    if (!(++termux_convert_count % TERMUX_CONVERT_LOG_INTERVAL))
     {
-        DWORD now = GetTickCount();
-        unsigned int period = now - termux_convert_period_start;
-
+        period = GetTickCount() - termux_convert_period_start;
         WARN("@@MARK@@: %u frames, cpu convert %.1f ms/frame, interval %.1f ms (%.1f fps).\\n",
                 termux_convert_count, (double)termux_convert_ms_total / termux_convert_count,
                 (double)period / termux_convert_count,
                 period ? 1000.0 * termux_convert_count / (double)period : 0.0);
         termux_convert_ms_total = 0;
         termux_convert_count = 0;
-        termux_convert_period_start = now;
+        termux_convert_period_start = GetTickCount();
     }
+    hr = S_OK;
 
 done:
+    if (FAILED(hr))
+        WARN("@@MARK@@: conversion failed for %ux%u, hr %#lx.\\n", width, height, hr);
     IMF2DBuffer_Unlock2D(buffer_2d);
     IMF2DBuffer_Release(buffer_2d);
-    IDirect3DDeviceManager9_UnlockDevice(mixer->device_manager, mixer->device_handle, FALSE);
+    IDirect3DDevice9_Release(device);
     return hr;
 }
 
@@ -259,14 +300,13 @@ RENDER_NEW_BLOCK = """        if (FAILED(hr = video_mixer_get_sample_surface(str
             HRESULT termux_hr;
 
             /* @@MARK@@: 2D memory buffers have no IDirect3DSurface9; convert on CPU. */
-            termux_hr = video_mixer_termux_cpu_surface(mixer, stream, &surface);
+            termux_hr = video_mixer_termux_cpu_surface(rt, stream, &surface);
             if (FAILED(termux_hr))
             {
                 WARN("Failed to get source surface for stream %u, hr %#lx (cpu fallback hr %#lx).\\n",
                         i, hr, termux_hr);
                 break;
             }
-            WARN("@@MARK@@: using CPU-converted RGB32 surface for stream %u.\\n", i);
             hr = S_OK;
         }"""
 
@@ -277,10 +317,13 @@ CLEAR_ANCHOR = """        if (mixer->inputs[i].media_type)
 CLEAR_NEW = """        if (mixer->inputs[i].media_type)
             IMFMediaType_Release(mixer->inputs[i].media_type);
         mixer->inputs[i].media_type = NULL;
-        /* @@MARK@@: release cached CPU-converted surface. */
+        /* @@MARK@@: release cached CPU/GPU surfaces. */
         if (mixer->inputs[i].termux_cpu_surface)
             IDirect3DSurface9_Release(mixer->inputs[i].termux_cpu_surface);
+        if (mixer->inputs[i].termux_gpu_surface)
+            IDirect3DSurface9_Release(mixer->inputs[i].termux_gpu_surface);
         mixer->inputs[i].termux_cpu_surface = NULL;
+        mixer->inputs[i].termux_gpu_surface = NULL;
         mixer->inputs[i].termux_cpu_width = mixer->inputs[i].termux_cpu_height = 0;"""
 
 
@@ -315,8 +358,7 @@ def patch_mixer_c(root):
 
     if text.count(RENDER_ANCHOR) != 1:
         return "anchor-miss (video_mixer_render)"
-    text = text.replace(RENDER_ANCHOR,
-            HELPER.replace("@@MARK@@", MARK) + RENDER_ANCHOR, 1)
+    text = text.replace(RENDER_ANCHOR, HELPER.replace("@@MARK@@", MARK) + RENDER_ANCHOR, 1)
 
     if text.count(RENDER_ANCHOR_BLOCK) != 1:
         return "anchor-miss (get_sample_surface)"
