@@ -10,9 +10,11 @@ Two source layouts are supported:
 
 2. Older Wine trees without cpu_override receive an equivalent fallback: every
    logical processor mask generated from sysfs is remapped from host CPU numbers
-   to guest CPU numbers 0..count-1 using sched_getaffinity(), and cpu_count is
-   synchronized to the allowed CPU count.
-
+   to guest CPU numbers 0..count-1 using sched_getaffinity().  cpu_count itself
+   is intentionally left at the host value: get_system_affinity_mask() is built
+   from it, and shrinking it would intersect the host-numbered process affinity
+   mask to zero (breaking GetProcessAffinityMask() for KiriKiri and similar
+   applications).  Set WINE_CPU_TOPOLOGY at runtime to bypass this fallback.
 configure.ac is updated when HAVE_SCHED_SETAFFINITY is absent, otherwise the
 compiled code would be guarded out.
 """
@@ -79,7 +81,6 @@ FALLBACK_HELPER = """
 /* termux_cpu_topology_from_affinity: derive legacy Wine CPU topology from affinity. */
 static int termux_cpu_affinity_active_state = -1;
 static ULONG_PTR termux_cpu_affinity_allowed;
-static unsigned int termux_cpu_affinity_count;
 
 static int termux_cpu_affinity_active(void)
 {
@@ -105,8 +106,6 @@ static int termux_cpu_affinity_active(void)
 
     contiguous = (count == bits) ? ~(ULONG_PTR)0 : ((ULONG_PTR)1 << count) - 1;
     if (termux_cpu_affinity_allowed == contiguous) return 0;
-
-    termux_cpu_affinity_count = count;
     termux_cpu_affinity_active_state = 1;
     return 1;
 #else
@@ -133,9 +132,13 @@ static ULONG_PTR termux_cpu_topology_map_mask( ULONG_PTR mask )
 }
 static ULONG termux_cpu_topology_cpu_count( ULONG count )
 {
-#ifdef HAVE_SCHED_SETAFFINITY
-    if (termux_cpu_affinity_active()) return termux_cpu_affinity_count;
-#endif
+    /* Keep the host CPU count.  get_system_affinity_mask() is derived from
+     * cpu_count, while the server still stores host CPU numbers in the process
+     * affinity mask.  Shrinking cpu_count to the affinity subset makes
+     * GetProcessAffinityMask() return (host_mask & low_bits) == 0, which makes
+     * applications that enumerate the process affinity mask (for example
+     * KiriKiri) fail with "CPU check failure: Not supported CPU".  The mask
+     * remapping above is enough to keep logical processor info usable. */
     return count;
 }
 
