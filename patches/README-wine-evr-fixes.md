@@ -276,3 +276,30 @@ warn:dxva2:video_processor_VideoProcessBlt Failed to copy sample 0, hr 0x8876086
 3. 新增 `WINE_EVR_MAX_FPS`（**默认 30**，设 0 关闭上限）：超过该帧率时直接复用上一帧表面，
    不做转换也不做新的 GPU blit，用于把锁/提交频率压下来（排查卡死与降载）。
 4. `fix_d3d9_stretchrect_sysmem.py` 保留但不再是主路径（默认池源不会触发它）。
+
+### 第六轮：撤销限帧，改为「系统内存转换 + 单次 GPU blit 上传」
+
+用户复测两个配置：
+- 默认（`WINE_EVR_MAX_FPS=30`）：播放有延迟、卡顿，仍会卡画面；
+- `WINE_EVR_MAX_FPS=0`（不限帧）：播放流畅，但过一会儿仍卡住。
+
+→ 限帧方案有害（复用旧帧会让画面与样本时间戳错位，表现就是持续延迟），已删除。
+
+新日志（不限帧）关键事实：
+- `frame enter` / `frame leave hr 0.` 一直交替到日志末尾才突然断掉；
+- `Failed to copy sample` = 0，`Failed to get source surface` = 0；
+- 最后一条是 `sample_copier_transform_ProcessOutput` -> `sample_allocator_AllocateSample`。
+
+即：转换与 blit 都在正常工作，卡死发生在 MF 渲染链继续排队取样本时，而不是转换失败；
+结合前几次转储（全线程 `futex_wait`，`VmRSS` 不涨），指向每帧在默认池表面上做
+`LockRect`（GPU 资源的映射/上传同步）与 swapchain 互等。
+
+本版做法：
+1. CPU 只写 `D3DPOOL_SYSTEMMEM` 表面（纯内存，不触发 GPU 同步）；
+2. 每帧用一次 `IDirect3DDevice9::StretchRect` 把 sysmem 表面 blit 到缓存的
+   `D3DPOOL_DEFAULT` 表面，再把默认池表面交给 dxva2；上传在 wined3d 的 blit 内部完成；
+3. 若该 blit 失败，自动退回「直接写默认池表面」，并打印一次
+   `blit upload failed, hr ... (src WxH fmt pool -> dst WxH fmt pool)`；
+4. 每 60 帧的统计行改为 `convert+upload N ms/frame ... upload blit|default-pool`。
+
+新增日志关键字：`blit upload failed`、`upload blit`、`upload default-pool`。
