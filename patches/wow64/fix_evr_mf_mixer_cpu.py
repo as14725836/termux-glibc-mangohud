@@ -18,17 +18,17 @@ IDirect3DSurface9，2D 内存缓冲的 GetService 直接返回 E_NOTIMPL(0x80004
 改动（dlls/evr/mixer.c）：
   1) struct input_stream 增加 CPU/GPU 两张缓存表面与尺寸字段；
   2) 新增 CPU 转换 helper（LUT 查表 + 两像素共用色度）：把 I420/YV12 的 2D 内存缓冲
-     写进 SYSTEMMEM 的 X8R8G8B8 表面（纯内存写入，不做 GPU 回读），再用
-     IDirect3DDevice9::UpdateSurface 上传到缓存的 D3DPOOL_DEFAULT 表面；
+     写进缓存的 D3DPOOL_SYSTEMMEM 的 X8R8G8B8 表面，然后直接把该表面作为源表面返回；
+     上传交给 wined3d 在后续 StretchRect 内部完成（配合 fix_d3d9_stretchrect_sysmem.py）
   3) video_mixer_render() 在 GetSourceSurface 失败时先走该回退，仍失败才 break；
-  4) video_mixer_clear_types() 释放两张缓存表面。
+  4) video_mixer_clear_types() 释放缓存表面；
+  5) WINE_EVR_NO_CPU_FALLBACK=1 可整体关闭回退（A/B 测试），
+     WINE_EVR_TRACE_FRAMES=1 可逐帧打印 enter/leave。
 
-为什么不直接往 D3DPOOL_DEFAULT 表面 LockRect（上一版做法）：
-  DEFAULT 表面虽然能 LockRect，但每帧都要求 wined3d 把 GPU 表面映射到 CPU，
-  在 Zink/Turnip 上会与 GL 线程抢锁，实测偶发整游戏卡死；改成
-  SYSTEMMEM 写 + UpdateSurface 上传后，CPU 侧只写普通内存，上传由 wined3d 排队。
-  另外设备句柄直接从渲染目标 GetDevice 拿，不再 LockDevice/UnlockDevice，
-  避免与 presenter 的设备锁产生交互。
+为什么不每帧做 IDirect3DDevice9::UpdateSurface（上一版做法）：
+  实测会在 wined3d 里额外提交一次上传等待，与 swapchain 线程互相咬住，
+  表现是整进程卡死（全部线程 futex_wait，音频也停）。改为只写系统内存表面，
+  由 d3d9 的 StretchRect（已放行 CPU 源）在 blit 内部用 load_location 上传。
 
 日志标记：termux_evr_mf_mixer_cpu，可用 grep 直接确认是否走到 CPU 回退；
 每 60 帧输出一条 cpu convert / interval / fps 统计。
@@ -50,7 +50,6 @@ STRUCT_NEW = """    IMFSample *sample;
 
     /* @@MARK@@: cached surfaces for CPU-converted planar YUV samples. */
     IDirect3DSurface9 *termux_cpu_surface;
-    IDirect3DSurface9 *termux_gpu_surface;
     UINT termux_cpu_width, termux_cpu_height;
 };"""
 
@@ -155,38 +154,29 @@ static void termux_mixer_yuv_to_rgb32(BYTE *dst, UINT dst_pitch, const BYTE *y_p
 static HRESULT video_mixer_termux_create_surfaces(IDirect3DDevice9 *device,
         struct input_stream *stream, UINT width, UINT height)
 {
-    IDirect3DSurface9 *cpu_surface = NULL, *gpu_surface = NULL;
+    IDirect3DSurface9 *cpu_surface = NULL;
     HRESULT hr;
 
     if (stream->termux_cpu_width == width && stream->termux_cpu_height == height
-            && stream->termux_cpu_surface && stream->termux_gpu_surface)
+            && stream->termux_cpu_surface)
         return S_OK;
 
     if (stream->termux_cpu_surface)
         IDirect3DSurface9_Release(stream->termux_cpu_surface);
-    if (stream->termux_gpu_surface)
-        IDirect3DSurface9_Release(stream->termux_gpu_surface);
     stream->termux_cpu_surface = NULL;
-    stream->termux_gpu_surface = NULL;
     stream->termux_cpu_width = stream->termux_cpu_height = 0;
 
+    /* @@MARK@@: keep the pixels in plain memory; the upload happens inside the blit
+     * (d3d9 patched to accept CPU sources), so this thread never queues a separate
+     * UpdateSurface submit that can stall against the swapchain. */
     if (FAILED(hr = IDirect3DDevice9_CreateOffscreenPlainSurface(device, width, height,
             D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &cpu_surface, NULL)))
     {
         WARN("@@MARK@@: failed to create %ux%u system memory surface, hr %#lx.\\n", width, height, hr);
         return hr;
     }
-    /* SrcSurface has to stay in the default pool: d3d9 rejects SYSTEMMEM sources in StretchRect. */
-    if (FAILED(hr = IDirect3DDevice9_CreateOffscreenPlainSurface(device, width, height,
-            D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &gpu_surface, NULL)))
-    {
-        WARN("@@MARK@@: failed to create %ux%u RGB32 surface, hr %#lx.\\n", width, height, hr);
-        IDirect3DSurface9_Release(cpu_surface);
-        return hr;
-    }
 
     stream->termux_cpu_surface = cpu_surface;
-    stream->termux_gpu_surface = gpu_surface;
     stream->termux_cpu_width = width;
     stream->termux_cpu_height = height;
     return S_OK;
@@ -276,12 +266,8 @@ static HRESULT video_mixer_termux_cpu_surface(IDirect3DSurface9 *rt, struct inpu
 
     IDirect3DSurface9_UnlockRect(stream->termux_cpu_surface);
 
-    if (FAILED(hr = IDirect3DDevice9_UpdateSurface(device, stream->termux_cpu_surface, NULL,
-            stream->termux_gpu_surface, NULL)))
-        goto done;
-
-    IDirect3DSurface9_AddRef(stream->termux_gpu_surface);
-    *surface = stream->termux_gpu_surface;
+    IDirect3DSurface9_AddRef(stream->termux_cpu_surface);
+    *surface = stream->termux_cpu_surface;
 
     convert_elapsed = GetTickCount() - convert_start;
     termux_convert_ms_total += convert_elapsed;
@@ -346,10 +332,7 @@ CLEAR_NEW = """        if (mixer->inputs[i].media_type)
         /* @@MARK@@: release cached CPU/GPU surfaces. */
         if (mixer->inputs[i].termux_cpu_surface)
             IDirect3DSurface9_Release(mixer->inputs[i].termux_cpu_surface);
-        if (mixer->inputs[i].termux_gpu_surface)
-            IDirect3DSurface9_Release(mixer->inputs[i].termux_gpu_surface);
         mixer->inputs[i].termux_cpu_surface = NULL;
-        mixer->inputs[i].termux_gpu_surface = NULL;
         mixer->inputs[i].termux_cpu_width = mixer->inputs[i].termux_cpu_height = 0;"""
 
 

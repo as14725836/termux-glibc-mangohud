@@ -232,3 +232,25 @@ grep -F 'slow frame' winebug_log.txt | head
 即：不是内存耗尽、不是某线程死循环，而是整进程互相等待（丢失唤醒 / 样本饥饿一类）。
 用 `WINE_EVR_NO_CPU_FALLBACK=1` 复现一次即可判断是否 CPU 回退引入：
 关掉后若不再卡死（黑屏但音频正常），说明问题在回退路径；仍然卡死则是 MF sink / gst 侧上游逻辑。
+
+### 卡死根因与最终形态（`WINE_EVR_NO_CPU_FALLBACK=1` 对照实验）
+
+用户实测：
+
+- 默认（启用 CPU 回退）：画面正常、约 20–60 秒后整进程卡死，音频也停；
+- `WINE_EVR_NO_CPU_FALLBACK=1`：黑屏有声，**长时间不卡死**。
+
+→ 卡死由 CPU 回退路径引入。进程转储显示 `VmRSS` 稳定在 1.28 GB、62 线程几乎全部
+`futex_wait_queue_me`，属于锁等待而不是内存问题；上一版每帧一次
+`IDirect3DDevice9::UpdateSurface`（提交上传并等待）正好符合这个特征。
+
+最终做法改成「零额外提交」：
+
+1. mixer 把 RGB32 写进缓存的 `D3DPOOL_SYSTEMMEM` 离屏表面，**直接把它当 SrcSurface 返回**；
+2. 新增 `patches/wow64/fix_d3d9_stretchrect_sysmem.py`：把 `d3d9_device_StretchRect()`
+   里“源表面带 CPU 访问就拒绝”改成只拒绝纹理级表面（`&& src->texture`），
+   离屏纯表面（`texture == NULL`）放行；
+3. 上传由 wined3d 在 `wined3d_device_context_blt()` 内部用 `load_location` 完成，
+   视频线程不再额外提交、也不再等待上传完成。
+
+保留的调试开关：`WINE_EVR_NO_CPU_FALLBACK=1`（关回退）、`WINE_EVR_TRACE_FRAMES=1`（逐帧 enter/leave）。
