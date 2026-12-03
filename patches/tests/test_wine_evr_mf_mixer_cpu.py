@@ -114,7 +114,10 @@ class PatchTests(unittest.TestCase):
         self.assertIn("if (FAILED(termux_hr))", text)
         self.assertIn("break;", text)
         self.assertNotIn("IDirect3DDevice9_UpdateSurface(", text)
-        self.assertIn("D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM", text)
+        # System memory sources are rejected by dxva2 -> d3d9 StretchRect (0x8876086c),
+        # so the cached surface must stay in the default pool.
+        self.assertIn("D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT", text)
+        self.assertNotIn("D3DPOOL_SYSTEMMEM", text)
 
     def test_cpu_surface_uses_default_pool_rgb32(self):
         self.patch()
@@ -127,6 +130,8 @@ class PatchTests(unittest.TestCase):
         self.assertIn("WINE_EVR_NO_CPU_FALLBACK", text)
         self.assertIn("frame enter", text)
         self.assertIn("frame leave", text)
+        self.assertIn("WINE_EVR_MAX_FPS", text)
+        self.assertIn("termux_last_convert", text)
 
     def test_clear_types_releases_surface(self):
         self.patch()

@@ -51,6 +51,7 @@ STRUCT_NEW = """    IMFSample *sample;
     /* @@MARK@@: cached surfaces for CPU-converted planar YUV samples. */
     IDirect3DSurface9 *termux_cpu_surface;
     UINT termux_cpu_width, termux_cpu_height;
+    DWORD termux_last_convert;
 };"""
 
 RENDER_ANCHOR = "static void video_mixer_render(struct video_mixer *mixer, IDirect3DSurface9 *rt)"
@@ -71,6 +72,7 @@ static DWORD termux_convert_ms_total;
 static unsigned int termux_convert_count;
 static int termux_fallback_disabled = -1;
 static int termux_trace_frames = -1;
+static int termux_max_fps;
 
 static void termux_read_env(void)
 {
@@ -83,6 +85,16 @@ static void termux_read_env(void)
     termux_fallback_disabled = env && *env && *env != '0';
     env = getenv("WINE_EVR_TRACE_FRAMES");
     termux_trace_frames = env && *env && *env != '0';
+    /* Parse by hand: mixer.c does not include stdlib.h for atoi().
+     * Default cap is 30 fps: it halves the default-pool LockRect/upload cycles on
+     * handheld GPUs. WINE_EVR_MAX_FPS=0 disables the cap. */
+    termux_max_fps = 30;
+    if ((env = getenv("WINE_EVR_MAX_FPS")))
+    {
+        termux_max_fps = 0;
+        while (*env >= '0' && *env <= '9')
+            termux_max_fps = termux_max_fps * 10 + (*env++ - '0');
+    }
 }
 
 
@@ -166,11 +178,12 @@ static HRESULT video_mixer_termux_create_surfaces(IDirect3DDevice9 *device,
     stream->termux_cpu_surface = NULL;
     stream->termux_cpu_width = stream->termux_cpu_height = 0;
 
-    /* @@MARK@@: keep the pixels in plain memory; the upload happens inside the blit
-     * (d3d9 patched to accept CPU sources), so this thread never queues a separate
-     * UpdateSurface submit that can stall against the swapchain. */
+    /* @@MARK@@: the surface has to live in D3DPOOL_DEFAULT: dxva2's VideoProcessBlt hands
+     * every sample to d3d9 StretchRect and wined3d rejects a system memory source there
+     * (0x8876086c), which just leaves the render target black. The DirectShow path also
+     * feeds default pool surfaces. */
     if (FAILED(hr = IDirect3DDevice9_CreateOffscreenPlainSurface(device, width, height,
-            D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &cpu_surface, NULL)))
+            D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &cpu_surface, NULL)))
     {
         WARN("@@MARK@@: failed to create %ux%u system memory surface, hr %#lx.\\n", width, height, hr);
         return hr;
@@ -241,6 +254,22 @@ static HRESULT video_mixer_termux_cpu_surface(IDirect3DSurface9 *rt, struct inpu
         IMF2DBuffer_Release(buffer_2d);
         return hr;
     }
+    /* @@MARK@@: optional frame rate cap (WINE_EVR_MAX_FPS, 0 = unlimited). Above the cap we
+     * reuse the cached surface instead of converting and blitting again, which bounds the
+     * number of GPU lock/blit cycles per second. */
+    if (termux_max_fps && stream->termux_last_convert)
+    {
+        DWORD termux_now = GetTickCount();
+
+        if (termux_now - stream->termux_last_convert < 1000u / (DWORD)termux_max_fps)
+        {
+            IDirect3DSurface9_AddRef(stream->termux_cpu_surface);
+            *surface = stream->termux_cpu_surface;
+            IDirect3DDevice9_Release(device);
+            IMF2DBuffer_Release(buffer_2d);
+            return S_OK;
+        }
+    }
 
     if (FAILED(hr = IMF2DBuffer_Lock2D(buffer_2d, &data, &pitch)))
     {
@@ -265,6 +294,7 @@ static HRESULT video_mixer_termux_cpu_surface(IDirect3DSurface9 *rt, struct inpu
                 width, height, pitch, pitch / 2);
 
     IDirect3DSurface9_UnlockRect(stream->termux_cpu_surface);
+    stream->termux_last_convert = GetTickCount();
 
     IDirect3DSurface9_AddRef(stream->termux_cpu_surface);
     *surface = stream->termux_cpu_surface;
