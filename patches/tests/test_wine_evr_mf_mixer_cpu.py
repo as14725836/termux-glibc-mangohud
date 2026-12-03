@@ -121,6 +121,9 @@ class PatchTests(unittest.TestCase):
         self.assertIn("D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT", text)
         self.assertIn("IMF2DBuffer_Lock2D", text)
         self.assertIn("MAKEFOURCC('I','4','2','0')", text)
+        self.assertIn("TERMUX_YUV_LUT_SIZE", text)
+        self.assertIn("termux_yuv_pixel", text)
+        self.assertIn("cpu convert", text)
 
     def test_clear_types_releases_surface(self):
         self.patch()

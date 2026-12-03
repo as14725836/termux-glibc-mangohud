@@ -55,6 +55,46 @@ RENDER_ANCHOR = "static void video_mixer_render(struct video_mixer *mixer, IDire
 HELPER = """/* @@MARK@@: planar YUV samples (I420/YV12) cannot be exposed as IDirect3DSurface9, so the
  * mixer's StretchRect path fails with E_NOTIMPL and the video stays black. Convert such
  * samples into an RGB32 system-memory surface on the CPU and let StretchRect do the rest. */
+#define TERMUX_YUV_LUT_SIZE       2048
+#define TERMUX_YUV_LUT_BIAS       1024
+static BYTE termux_yuv_lut_r[TERMUX_YUV_LUT_SIZE];
+static BYTE termux_yuv_lut_g[TERMUX_YUV_LUT_SIZE];
+static BYTE termux_yuv_lut_b[TERMUX_YUV_LUT_SIZE];
+static BOOL termux_yuv_lut_ready;
+static DWORD termux_convert_period_start;
+static DWORD termux_convert_ms_total;
+static unsigned int termux_convert_count;
+
+static void termux_yuv_init_luts(void)
+{
+    int i, value;
+
+    if (termux_yuv_lut_ready)
+        return;
+
+    for (i = 0; i < TERMUX_YUV_LUT_SIZE; ++i)
+    {
+        value = i - TERMUX_YUV_LUT_BIAS;
+        if (value < 0) value = 0;
+        if (value > 255) value = 255;
+        termux_yuv_lut_r[i] = value;
+        termux_yuv_lut_g[i] = value;
+        termux_yuv_lut_b[i] = value;
+    }
+
+    termux_yuv_lut_ready = TRUE;
+}
+
+/* Lookup-table based BT.601 limited range conversion: no per-pixel clamp branches. */
+static inline DWORD termux_yuv_pixel(BYTE luma, int chroma_r, int chroma_g, int chroma_b)
+{
+    int scaled = 298 * ((int)luma - 16);
+
+    return ((DWORD)termux_yuv_lut_r[((scaled + chroma_r + 128) >> 8) + TERMUX_YUV_LUT_BIAS] << 16)
+            | ((DWORD)termux_yuv_lut_g[((scaled + chroma_g + 128) >> 8) + TERMUX_YUV_LUT_BIAS] << 8)
+            | (DWORD)termux_yuv_lut_b[((scaled + chroma_b + 128) >> 8) + TERMUX_YUV_LUT_BIAS];
+}
+
 static void termux_mixer_yuv_to_rgb32(BYTE *dst, UINT dst_pitch, const BYTE *y_plane,
         const BYTE *u_plane, const BYTE *v_plane, UINT width, UINT height,
         UINT y_pitch, UINT uv_pitch)
@@ -68,19 +108,24 @@ static void termux_mixer_yuv_to_rgb32(BYTE *dst, UINT dst_pitch, const BYTE *y_p
         const BYTE *vs = v_plane + (y / 2) * uv_pitch;
         DWORD *dst_row = (DWORD *)(dst + y * dst_pitch);
 
-        for (x = 0; x < width; ++x)
+        /* Two luma samples share one chroma pair, so process them together. */
+        for (x = 0; x + 1 < width; x += 2)
         {
-            int luma = (int)ys[x] - 16;
             int u = (int)us[x / 2] - 128;
             int v = (int)vs[x / 2] - 128;
-            int r = (298 * luma + 409 * v + 128) >> 8;
-            int g = (298 * luma - 100 * u - 208 * v + 128) >> 8;
-            int b = (298 * luma + 516 * u + 128) >> 8;
+            int chroma_r = 409 * v;
+            int chroma_g = -100 * u - 208 * v;
+            int chroma_b = 516 * u;
 
-            if (r < 0) r = 0; else if (r > 255) r = 255;
-            if (g < 0) g = 0; else if (g > 255) g = 255;
-            if (b < 0) b = 0; else if (b > 255) b = 255;
-            dst_row[x] = (r << 16) | (g << 8) | b;
+            dst_row[x] = termux_yuv_pixel(ys[x], chroma_r, chroma_g, chroma_b);
+            dst_row[x + 1] = termux_yuv_pixel(ys[x + 1], chroma_r, chroma_g, chroma_b);
+        }
+        if (x < width)
+        {
+            int u = (int)us[x / 2] - 128;
+            int v = (int)vs[x / 2] - 128;
+
+            dst_row[x] = termux_yuv_pixel(ys[x], 409 * v, -100 * u - 208 * v, 516 * u);
         }
     }
 }
@@ -98,6 +143,7 @@ static HRESULT video_mixer_termux_cpu_surface(struct video_mixer *mixer, struct 
     UINT64 frame_size;
     BYTE *data = NULL;
     LONG pitch = 0;
+    DWORD convert_start, convert_elapsed;
     HRESULT hr;
 
     *surface = NULL;
@@ -158,6 +204,9 @@ static HRESULT video_mixer_termux_cpu_surface(struct video_mixer *mixer, struct 
     if (FAILED(hr = IDirect3DSurface9_LockRect(stream->termux_cpu_surface, &locked_rect, NULL, 0)))
         goto done;
 
+    termux_yuv_init_luts();
+    convert_start = GetTickCount();
+
     if (fourcc == MAKEFOURCC('I','4','2','0'))
         termux_mixer_yuv_to_rgb32(locked_rect.pBits, locked_rect.Pitch, data,
                 data + pitch * height, data + pitch * height + (pitch / 2) * (height / 2),
@@ -171,6 +220,24 @@ static HRESULT video_mixer_termux_cpu_surface(struct video_mixer *mixer, struct 
     IDirect3DSurface9_AddRef(stream->termux_cpu_surface);
     *surface = stream->termux_cpu_surface;
     hr = S_OK;
+
+    convert_elapsed = GetTickCount() - convert_start;
+    termux_convert_ms_total += convert_elapsed;
+    if (!termux_convert_period_start)
+        termux_convert_period_start = convert_start;
+    if (!(++termux_convert_count % 60))
+    {
+        DWORD now = GetTickCount();
+        unsigned int period = now - termux_convert_period_start;
+
+        WARN("@@MARK@@: %u frames, cpu convert %.1f ms/frame, interval %.1f ms (%.1f fps).\n",
+                termux_convert_count, (double)termux_convert_ms_total / termux_convert_count,
+                (double)period / termux_convert_count,
+                period ? 1000.0 * termux_convert_count / (double)period : 0.0);
+        termux_convert_ms_total = 0;
+        termux_convert_count = 0;
+        termux_convert_period_start = now;
+    }
 
 done:
     IMF2DBuffer_Unlock2D(buffer_2d);

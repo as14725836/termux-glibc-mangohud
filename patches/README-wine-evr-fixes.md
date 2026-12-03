@@ -167,3 +167,22 @@ grep -F 'using CPU-converted RGB32 surface' winebug_log.txt | wc -l
 看到 `using CPU-converted RGB32 surface for stream 0` 说明 CPU 回退已接管；
 看到 `failed to create 1920x1080 RGB32 surface` 说明连 RGB32 离屏表面都建不出来，
 需要继续查 wined3d 设备状态。
+
+### 性能：CPU 转换的实现方式（`b6b7155` 之后优化）
+
+1080p I420→RGB32 是纯 CPU 工作，在 box64/ARM 上很容易吃掉一帧预算，所以内层循环按两点优化：
+
+1. **查表替代 clamp 分支**：三张 2048 字节 LUT（`TERMUX_YUV_LUT_SIZE` / `TERMUX_YUV_LUT_BIAS`），
+   索引 `((298 * (Y - 16) + chroma + 128) >> 8) + BIAS`，把上下限裁剪变成一次查表；
+2. **两像素共用一个色度**：I420/YV12 的 U/V 是 2x2 采样，所以一次循环处理 2 个 Y，
+   色度乘法（`409*v`、`-100*u - 208*v`、`516*u`）每 2 像素只算一次。
+
+同时每 60 帧输出一条统计，用来判断到底是不是 CPU 转换的锅：
+
+```
+warn:evr:termux_evr_mf_mixer_cpu: 120 frames, cpu convert 7.2 ms/frame, interval 41.6 ms (24.0 fps).
+```
+
+- `cpu convert` 大（接近或超过一帧预算）→ 继续优化转换循环（多线程/跳采样）；
+- `cpu convert` 很小但 `interval` 很大 → 瓶颈不在转换，去查解码（gstreamer）或
+  播放端 `StretchRect`/present 的等待。
