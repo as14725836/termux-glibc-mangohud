@@ -213,3 +213,22 @@ grep -F 'slow frame' winebug_log.txt | head
 
 - 有 `slow frame`：转换/上传偶发变慢，看数值是转换还是上传；
 - 完全没有新日志且画面静止：进程已经挂住，下一步用 `winedbg` / `proton` 线程栈定位。
+
+### 调试开关（卡死排查用）
+
+这一版加了两个环境变量，用来判断问题是否出在 CPU 回退本身：
+
+| 变量 | 作用 |
+|---|---|
+| `WINE_EVR_NO_CPU_FALLBACK=1` | 完全关闭 mixer 的 CPU 回退（回到原来的黑屏行为，音频照常） |
+| `WINE_EVR_TRACE_FRAMES=1` | 每帧打印 `frame enter` / `frame leave hr ...`，确认卡在哪一帧、是进函数前就停还是函数内部停 |
+
+排查已确认的事实（来自用户提供的进程转储）：
+
+- `VmRSS` 稳定在 1.28 GB（`VmSize` 6.7 GB），没有内存暴涨；
+- 62 个线程几乎全部在 `futex_wait_queue_me`，主线程在 `common_nsleep`，2 秒内只涨 7 个 CPU tick；
+- 同时存在 8 个 `av:h264:df*`、`asfdemux0`、`qtdemux0`、`multiqueue*`、3 对 `WSI swapchain` 线程。
+
+即：不是内存耗尽、不是某线程死循环，而是整进程互相等待（丢失唤醒 / 样本饥饿一类）。
+用 `WINE_EVR_NO_CPU_FALLBACK=1` 复现一次即可判断是否 CPU 回退引入：
+关掉后若不再卡死（黑屏但音频正常），说明问题在回退路径；仍然卡死则是 MF sink / gst 侧上游逻辑。
