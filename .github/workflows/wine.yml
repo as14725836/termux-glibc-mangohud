@@ -1117,36 +1117,38 @@ jobs:
 
       # ============================================================
       # imopara2.dll locale hook init failure tolerance (commit 1269136e)
+      # 用分支无关正则注入器替代旧 git patch：覆盖 loader.c 容错 +
+      # virtual.c 两处对齐 guard，兼容所有 wine_branch。
       # ============================================================
       - name: Apply imopara2.dll locale hook tolerant patch
         shell: bash
         run: |
           set -eux
           cd "${WINE_SOURCE_DIR}/source"
-          _PATCH_URL="https://github.com/as14725836/wine/commit/1269136e18a8ac52236d07fb95c6e81ca9fb9d17.patch"
-          _P="${TMPDIR:-/tmp}/imopara2-locale-hook-tolerate.patch"
           if [ ! -f dlls/ntdll/loader.c ]; then
             echo "WARN: dlls/ntdll/loader.c missing, skip imopara2 patch"
             exit 0
           fi
-          if grep -q 'ignoring fatal init failure' dlls/ntdll/loader.c 2>/dev/null; then
-            echo "OK(already): loader.c already has imopara2 tolerance"
+          _inj="${GITHUB_WORKSPACE}/patches/inject_imopara2.py"
+          if [ ! -f "$_inj" ]; then
+            echo "WARN: inject_imopara2.py not found, skip imopara2 patch"
             exit 0
           fi
-          curl -fsSL --retry 2 -o "$_P" "$_PATCH_URL" || {
-            echo "WARN: imopara2 patch download failed, skip"; exit 0; }
-          _out="$(patch -p1 --batch --dry-run --forward --no-backup-if-mismatch --fuzz=3 < "$_P" 2>&1)" || true
-          if echo "$_out" | grep -qE 'FAILED|hunk ignored|can.t find file'; then
-            echo "SKIP: imopara2 patch incompatible with current source"
-            echo "$_out" | grep -E 'FAILED|hunk ignored' | head -5 || true
-          elif patch -p1 --batch --forward --no-backup-if-mismatch --fuzz=3 < "$_P" >/dev/null 2>&1; then
-            echo "OK: imopara2 patch applied"
-          else
-            echo "SKIP: imopara2 patch apply failed"
-          fi
-          rm -f "$_P"
+          _out="$(python3 "$_inj" dlls/ntdll/loader.c 2>&1)" || _out="error"
+          printf '%s\n' "$_out"
+          _res="$(printf '%s\n' "$_out" | tail -n 1)"
+          case "$_res" in
+            injected|already)
+              echo "OK: imopara2 tolerance + virtual.c guards present ($_res)"
+              ;;
+            no-match)
+              echo "WARN: imopara2 injector found no matching anchor, skipped"
+              ;;
+            *)
+              echo "WARN: imopara2 injector returned $_res, skipped"
+              ;;
+          esac
           echo "imopara2 self-check: $(grep -c 'ignoring fatal init failure' dlls/ntdll/loader.c 2>/dev/null || echo 0)"
-
       # ============================================================
       # CPU topology from process affinity (commit 643ba91, all branches)
       # ============================================================
