@@ -42,7 +42,7 @@ FULLSCREEN_NEW = """BOOL is_desktop_fullscreen(void)
      * matching a monitor rect, so it was classified as fullscreen, lost its WM
      * decorations and let the WM force the window borderless. */
     Display *display = thread_display();
-    Window root, child;
+    Window root;
     int x, y, rx, ry;
     unsigned int width, height, border, depth, root_width, root_height, root_border, root_depth;
 
@@ -330,7 +330,7 @@ def patch_mouse(text):
         + "     * leave the area outside the desktop window unresponsive. */\n"
         + "    if (is_virtual_desktop())\n"
         + "    {\n"
-        + "        Window root, child;\n"
+        + "        Window root;\n"
         + "        int x, y;\n"
         + "        unsigned int width, height, border, depth;\n"
         + "\n"
