@@ -461,6 +461,10 @@ fi
 _GE_VIDEO_REWORK_OK=0
 if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
   git add -A >/dev/null 2>&1 || true
+  # configure / include/config.h.in 不能进快照：它们在 pin 里本就不存在，
+  # 此刻磁盘上只是占位脚本，进 git 后会被其它脚本的 `git checkout -- .`
+  # 还原回占位版本，后面 ../configure 就变成执行占位脚本并退出 1。
+  git rm -q --cached --ignore-unmatch configure include/config.h.in >/dev/null 2>&1 || true
   git -c user.email=ge@local -c user.name=ge commit -q -m "ge-prep: snapshot before ge-video-rework" >/dev/null 2>&1 || true
   _gv_snapshot="$(git rev-parse HEAD)"
   _gv_fail_before=$PATCH_FAILED
