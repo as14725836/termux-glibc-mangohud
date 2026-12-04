@@ -603,6 +603,33 @@ if [ -f dlls/winedmo/Makefile.in ]; then
 fi
 
 # --------------------------------------------------------------
+# 6.7) 一致性修复：winegstreamer 被 ge-video-rework 摘掉之后，
+#      仍 IMPORT 它的模块会在链接期报：
+#        ld: 找不到 -lwinegstreamer: 没有那个文件或目录
+#        make: *** [Makefile:76156：dlls/ir50_32/i386-windows/ir50_32.dll] 错误 2
+#      这里按各 Makefile.in 的实际依赖，把这类模块从 configure.ac 的
+#      WINE_CONFIG_MAKEFILE 列表里摘掉，等价于上游 --without-gstreamer
+#      的模块裁剪；只裁「确实依赖 winegstreamer」的模块，其余保持不动。
+# --------------------------------------------------------------
+if [ -f configure.ac ] && ! grep -q 'WINE_CONFIG_MAKEFILE(dlls/winegstreamer)' configure.ac; then
+  _gst_users="$(
+    grep -l -E '^(DELAY)?IMPORTS[[:space:]]*=.*winegstreamer' dlls/*/Makefile.in 2>/dev/null \
+      | sed 's|^dlls/||; s|/Makefile.in$||'
+  )"
+  if [ -n "$_gst_users" ]; then
+    log "winegstreamer 已不在构建中，剔除依赖它的模块（否则链接期必失败）"
+    for _m in $_gst_users; do
+      if grep -q "WINE_CONFIG_MAKEFILE(dlls/$_m)" configure.ac; then
+        sed -i "\\|WINE_CONFIG_MAKEFILE(dlls/$_m)|d" configure.ac
+        log "  已从构建移除 dlls/$_m（依赖 winegstreamer）"
+      fi
+    done
+  else
+    log "  未发现依赖 winegstreamer 的模块，跳过"
+  fi
+fi
+
+# --------------------------------------------------------------
 # 7) 生成 configure / include/config.h.in
 # --------------------------------------------------------------
 cd "$BUILD_DIR/wine"
