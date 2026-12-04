@@ -1222,6 +1222,65 @@ jobs:
           esac
           echo "mfmediaengine self-check: $(grep -c 'termux_event_notify' dlls/mfmediaengine/main.c 2>/dev/null || echo 0)"
       # ============================================================
+      # windowscodecs JPEG EOI 容错（as14725836/wine@ce32a9ee，所有分支）
+      # 截断 JPEG 流插入 fake EOI，避免 WIC 解码整体失败。幂等。
+      # ============================================================
+      - name: Apply windowscodecs JPEG EOI tolerance (all branches)
+        shell: bash
+        run: |
+          set -eux
+          cd "${WINE_SOURCE_DIR}/source"
+          if [ ! -f dlls/windowscodecs/libjpeg.c ]; then
+            echo "WARN: dlls/windowscodecs/libjpeg.c missing, skip windowscodecs EOI patch"
+            exit 0
+          fi
+          _inj="${GITHUB_WORKSPACE}/patches/inject_windowscodecs_jpeg_eoi.py"
+          if [ ! -f "$_inj" ]; then
+            echo "WARN: inject_windowscodecs_jpeg_eoi.py not found, skip"
+            exit 0
+          fi
+          _out="$(python3 "$_inj" "$PWD" 2>&1)" || _out="error"
+          printf '%s\n' "$_out"
+          _res="$(printf '%s\n' "$_out" | tail -n 1)"
+          case "$_res" in
+            injected|already) echo "OK: windowscodecs JPEG EOI tolerance present ($_res)" ;;
+            *) echo "WARN: windowscodecs EOI injection returned $_res, skipped" ;;
+          esac
+          echo "windowscodecs-eoi self-check: $(grep -c 'Unexpected end of JPEG stream' dlls/windowscodecs/libjpeg.c 2>/dev/null || echo 0)"
+      # ============================================================
+      # Kirikiri version.dll 中文修复（as14725836/wine@b0da728，所有分支）
+      # 32-bit WoW64 worker 等待解包签名后直接调用 FUN_10005860。幂等。
+      # ============================================================
+      - name: Apply Kirikiri version.dll fix (all branches)
+        shell: bash
+        run: |
+          set -eux
+          cd "${WINE_SOURCE_DIR}/source"
+          if [ ! -f dlls/ntdll/loader.c ]; then
+            echo "WARN: dlls/ntdll/loader.c missing, skip Kirikiri fix"
+            exit 0
+          fi
+          _inj="${GITHUB_WORKSPACE}/patches/apply_kirikiri_version_fix.py"
+          if [ ! -f "$_inj" ]; then
+            echo "WARN: apply_kirikiri_version_fix.py not found, skip"
+            exit 0
+          fi
+          _out="$(python3 "$_inj" "$PWD" 2>&1)" || _out="error"
+          printf '%s\n' "$_out"
+          _res="$(printf '%s\n' "$_out" | tail -n 1)"
+          case "$_res" in
+            injected|already)
+              grep -Fq 'struct vpatch_worker' dlls/ntdll/loader.c \
+                || { echo "ERROR: vpatch helper missing"; exit 1; }
+              grep -Fq 'vpatch_version_dll( *pwm )' dlls/ntdll/loader.c \
+                || { echo "ERROR: vpatch call missing"; exit 1; }
+              echo "OK: Kirikiri version.dll fix present ($_res)"
+              ;;
+            no-match) echo "WARN: Kirikiri fix found no matching anchor, skipped" ;;
+            *) echo "WARN: Kirikiri fix returned $_res, skipped" ;;
+          esac
+          echo "kirikiri self-check: $(grep -c 'struct vpatch_worker' dlls/ntdll/loader.c 2>/dev/null || echo 0)"
+      # ============================================================
       # CPU topology from process affinity (commit 643ba91, all branches)
       # 用分支无关注入器替代旧 git patch，兼容新旧 Wine 布局；
       # 最近加固 b761e4f 保留 host cpu_count 不变量。no-match 只告警。
