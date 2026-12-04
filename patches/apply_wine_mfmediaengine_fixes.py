@@ -189,30 +189,33 @@ def ensure_canplaythrough(src):
 
 
 def ensure_setvolume(src):
+    """Ignore a mute request for a frame server stream.
+
+    The guard is inserted right after EnterCriticalSection() inside SetVolume and
+    returns early, so the existing if/else chain is never rewritten.  Rewriting it
+    broke the build on trees whose SetVolume differs from wine 11.0.
+    """
     if "ignoring a request to mute" in src:
         return src, "already"
-    m = re.search(r"^([ \t]+)else if \(volume != engine->volume\)\n([ \t]+)\{\n", src, re.M)
+    m = re.search(r"static HRESULT WINAPI media_engine_SetVolume\([^)]*\)\n\{\n", src)
     if not m:
         return src, "miss"
-    indent = m.group(1)
-    inner = indent + "    "
-    block = (
-        inner + "if (!volume && engine->mode == MEDIA_ENGINE_FRAME_SERVER_MODE\n"
-        + inner + "        && termux_should_ignore_zero_volume())\n"
-        + inner + "{\n"
-        + inner + "    WARN(\"termux_mf_probe: ignoring a request to mute the frame server stream.\\n\");\n"
-        + inner + "}\n"
-        + inner + "else\n"
-        + inner + "{\n"
-    )
-    body_start = m.end()
-    body_end = src.find("\n" + indent + "}\n", body_start)
+    body_end = src.find("\n}\n", m.end())
     if body_end < 0:
         return src, "miss"
-    body = src[body_start:body_end + 1]
-    body = "".join(("    " + line if line.strip() else line) for line in body.splitlines(True))
-    closing = "\n" + indent + "    }"
-    return src[:body_start] + block + body + closing + src[body_end:], "ok"
+    body = src[m.end():body_end]
+    anchor = "    EnterCriticalSection(&engine->cs);\n"
+    if anchor not in body:
+        return src, "miss"
+    guard = ("    if (!volume && engine->mode == MEDIA_ENGINE_FRAME_SERVER_MODE\n"
+             "            && termux_should_ignore_zero_volume())\n"
+             "    {\n"
+             "        WARN(\"termux_mf_probe: ignoring a request to mute the frame server stream.\\n\");\n"
+             "        LeaveCriticalSection(&engine->cs);\n"
+             "        return S_OK;\n"
+             "    }\n")
+    body = body.replace(anchor, anchor + guard, 1)
+    return src[:m.end()] + body + src[body_end:], "ok"
 
 
 def ensure_apply_volume(src):
@@ -321,11 +324,13 @@ def ensure_tick(src):
             return src, "skip"
         body = body.replace(
             notify,
-            notify + "    else if (time_update)\n"
+            notify + "    if (!first_frame && time_update)\n"
                      "        termux_event_notify(engine, MF_MEDIA_ENGINE_EVENT_TIMEUPDATE, 0, 0);\n",
             1)
         changed = True
 
+    if body.count("{") != body.count("}"):
+        return src, "skip"
     if not changed:
         return src, "already"
     return src[:m.end()] + body + src[body_end:], "ok"
