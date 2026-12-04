@@ -922,6 +922,23 @@ jobs:
       # ============================================================
       # 6.0.1 DWProton 独立函数补丁（仅 proton；顺序及内容均校验）
       # ============================================================
+      - name: 防止 Valve/WoW64 SEH unwind 死循环
+        shell: bash
+        run: |
+          set -e
+          SRC="${WINE_SOURCE_DIR}/source"
+          if [ ! -d "$SRC/dlls/ntdll" ]; then
+            echo "SKIP: $SRC/dlls/ntdll 不存在"
+            exit 0
+          fi
+          _seh_out="$(python3 "${GITHUB_WORKSPACE}/patches/inject_valve_seh_unwind_cap.py" "$SRC" | tail -1)"
+          echo "valve seh unwind loop cap: $_seh_out"
+          for _st in $_seh_out; do
+            case "$_st" in
+              injected|already|skip) ;;
+              *) echo "ERROR: Valve SEH unwind cap failed: $_st" >&2; exit 1 ;;
+            esac
+          done
       - name: 应用已审查的 DWProton 函数补丁
         shell: bash
         run: |
