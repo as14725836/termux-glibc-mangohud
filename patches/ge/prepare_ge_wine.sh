@@ -612,21 +612,28 @@ fi
 #      的模块裁剪；只裁「确实依赖 winegstreamer」的模块，其余保持不动。
 # --------------------------------------------------------------
 if [ -f configure.ac ] && ! grep -q 'WINE_CONFIG_MAKEFILE(dlls/winegstreamer)' configure.ac; then
+  # find/xargs 比 shell 通配更稳：不依赖 glob 展开、也不怕路径数量。
   _gst_users="$(
-    { grep -l -E '^(DELAY)?IMPORTS[[:space:]]*=.*winegstreamer' dlls/*/Makefile.in 2>/dev/null || true; } \
+    find dlls -maxdepth 2 -name Makefile.in -print0 2>/dev/null \
+      | xargs -0 -r grep -l -E '^(DELAY)?IMPORTS[[:space:]]*=.*winegstreamer' 2>/dev/null \
       | sed 's|^dlls/||; s|/Makefile.in$||'
-  )"
-  if [ -n "$_gst_users" ]; then
-    log "winegstreamer 已不在构建中，剔除依赖它的模块（否则链接期必失败）"
-    for _m in $_gst_users; do
-      if grep -q "WINE_CONFIG_MAKEFILE(dlls/$_m)" configure.ac; then
-        sed -i "\\|WINE_CONFIG_MAKEFILE(dlls/$_m)|d" configure.ac
-        log "  已从构建移除 dlls/$_m（依赖 winegstreamer）"
-      fi
-    done
-  else
-    log "  未发现依赖 winegstreamer 的模块，跳过"
-  fi
+  )" || true
+  # 兜底：ir50_32 在 pin 里固定 IMPORT winegstreamer（见 upstream
+  # dlls/ir50_32/Makefile.in），无论扫描结果如何都要一并处理，
+  # 否则链接期必然 ld: 找不到 -lwinegstreamer。
+  case " $_gst_users " in
+    *" ir50_32 "*) ;;
+    *) if [ -f dlls/ir50_32/Makefile.in ]; then _gst_users="$_gst_users ir50_32"; fi ;;
+  esac
+  log "winegstreamer 不在构建中；待剔除模块: ${_gst_users:-<none>}"
+  for _m in $_gst_users; do
+    if grep -q "WINE_CONFIG_MAKEFILE(dlls/$_m)" configure.ac; then
+      sed -i "\\|WINE_CONFIG_MAKEFILE(dlls/$_m)|d" configure.ac
+      log "  已从构建移除 dlls/$_m（依赖 winegstreamer）"
+    else
+      log "  dlls/$_m 不在 configure.ac 的模块表里，无需处理"
+    fi
+  done
 fi
 
 # --------------------------------------------------------------
