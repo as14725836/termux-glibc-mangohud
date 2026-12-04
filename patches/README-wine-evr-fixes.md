@@ -1,4 +1,4 @@
-# Wine EVR video input format fix (11.18+)
+# Wine EVR video input format fix (all branches)
 
 ## Symptom
 
@@ -35,20 +35,37 @@ connection loop then tries the next format offered by the decoder, which is
 `YUY2` here, and `wg_parser`'s existing `videoconvert` performs the
 YV12 -> YUY2 conversion. Negotiation and rendering capability stay in sync.
 
-## Version matrix
+## Upstream commits
 
-`dlls/evr/evr.c` is byte-identical from Wine 11.18 through 11.23, so one patch
-covers the whole range:
+The fix exists in the Wine fork as an ordered series:
 
-| Wine version | Behaviour |
+| Commit | Subject | How it reaches a build |
+| --- | --- | --- |
+| `fbbde53` | evr: reject input formats that cannot be rendered | this script |
+| `92e17c2` | evr: bring the EVR video fixes from termux-glibc-mangohud into the source | `fix_evr_dxva2.py`, `fix_evr_mf_samples.py`, `fix_evr_mf_mixer_cpu.py`, `fix_d3d9_stretchrect_sysmem.py` |
+| `f47b2d7` | evr: drop the duplicated input-type check from evr.c | net effect of the row above, i.e. this script |
+
+`f47b2d7` only removes the second, duplicated check that `92e17c2` had added to
+`dlls/evr/evr.c`, so `fbbde53` and `f47b2d7` together are already the final
+state and this script applies it exactly once.
+
+## Version / branch matrix
+
+Both workflow jobs (`build-proton` and `build-wine-wow64`) run this script for
+every selectable branch, so `proton_branch` / `wine_branch` no longer decide
+whether the fix lands:
+
+| Tree | Behaviour |
 | --- | --- |
-| < 11.18 | skipped |
-| 11.18 - 11.23 | patch applied |
-| > 11.23 | best-effort: a mismatch only warns, the build continues |
+| `dlls/evr/evr.c` byte-identical to 11.18 - 11.23 | checked-in patch, byte exact |
+| any other layout (Proton 9.0, Wine 10.x, 11.17, 12.x, no `VERSION` file) | semantic anchor injection around `evr_test_input_type()` |
+| no `evr_test_input_type()` or no `MFVideoFormat_*` names | warning, tree unchanged, build continues |
+| `dlls/evr/evr.c` missing | warning, tree unchanged, build continues |
 
-`apply_wine_evr_fixes.py` does a forward check, then a reverse check (already
-applied), before writing anything, so a failed match never leaves a half
-patched tree behind.
+The script applies the patch (forward check, then reverse check for already
+applied), falls back to the anchor injection, and only then warns, so a failed
+match never leaves a half patched tree behind and never breaks a branch build.
+Both paths are idempotent, therefore a second run reports `already applied`.
 
 ## Notes
 

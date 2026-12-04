@@ -649,6 +649,16 @@ jobs:
           # mfasfsrcsnk/mfh264enc/mfmp4srcsnk/msauddecmft/msmpeg2vdec/msvproc/resampledmo/wmadmod）
           # 已存在则按哨兵跳过；打不上仅告警，不阻断构建。
           python3 "${GITHUB_WORKSPACE}/patches/wow64/inject_decoder_registrations.py" .. || echo "WARN: decoder-reg inject"
+          # EVR input format whitelist (wine commits fbbde53 + 92e17c2 + f47b2d7):
+          # evr_render() can only copy ARGB32/RGB32/YUY2/NV12 while
+          # evr_test_input_type() delegates to the mixer, which accepts almost
+          # any subtype, so a YV12 stream connects and every frame is dropped
+          # (black video with working audio). Byte exact git apply first
+          # (11.18-11.23 layout), then a semantic anchor injection for the other
+          # branches (Proton 9.0 / Wine 10.x / 11.17 / 12.x / trees without a
+          # VERSION file). Both are idempotent and a mismatch only warns, so no
+          # branch can fail because of this step.
+          python3 -B "${GITHUB_WORKSPACE}/patches/apply_wine_evr_fixes.py" .. || echo "WARN: evr-input-format inject"
           # EVR/DXVA2 视频路径补口：播放视频“白屏有声音”（mixer 拒收
           # MFT_MESSAGE_NOTIFY_START_OF_STREAM、RepaintVideo 返回 E_NOTIMPL、
           # dxva2 缺 YUV->RGB32 转换）。脚本幂等，锚点不匹配只打印不阻断。
@@ -2475,10 +2485,15 @@ jobs:
           [[ "$WINE_SRCDIR" = /* && -d "$WINE_SRCDIR" ]] || { echo "Invalid Wine source directory"; exit 1; }
           python3 -B "${GITHUB_WORKSPACE}/patches/apply_wine_opengl_fixes.py" "$WINE_SRCDIR"
 
-      - name: 修复 Wine 11.18+ EVR 视频输入格式
+      - name: 修复 EVR 视频输入格式（所有构建分支）
         shell: bash
         run: |
           set -euo pipefail
+          # fbbde53 + f47b2d7 的净效果（拒绝 evr_render() 无法拷贝的输入格式）：
+          # 11.18-11.23 走字节级补丁，其它分支（Proton 9.0 / Wine 10.x / 11.17 /
+          # 12.x / 无 VERSION 的树）走语义锚点注入，均幂等，不适用时只告警。
+          # 92e17c2 的 dxva2/mixer/sample 修复合入由 fix_evr_* /
+          # fix_d3d9_stretchrect_sysmem 注入，两个 job 的所有分支都会执行。
           python3 -B -m unittest discover -s "${GITHUB_WORKSPACE}/patches/tests" -p 'test_wine_evr_fixes.py' -v
           python3 -B -m unittest discover -s "${GITHUB_WORKSPACE}/patches/tests" -p 'test_wine_evr_dxva2.py' -v
           python3 -B -m unittest discover -s "${GITHUB_WORKSPACE}/patches/tests" -p 'test_wine_evr_mf_samples.py' -v
@@ -2757,6 +2772,16 @@ jobs:
           # mfasfsrcsnk/mfh264enc/mfmp4srcsnk/msauddecmft/msmpeg2vdec/msvproc/resampledmo/wmadmod）
           # 已存在则按哨兵跳过；打不上仅告警，不阻断构建。
           python3 "${GITHUB_WORKSPACE}/patches/wow64/inject_decoder_registrations.py" .. || echo "WARN: decoder-reg inject"
+          # EVR input format whitelist (wine commits fbbde53 + 92e17c2 + f47b2d7):
+          # evr_render() can only copy ARGB32/RGB32/YUY2/NV12 while
+          # evr_test_input_type() delegates to the mixer, which accepts almost
+          # any subtype, so a YV12 stream connects and every frame is dropped
+          # (black video with working audio). Byte exact git apply first
+          # (11.18-11.23 layout), then a semantic anchor injection for the other
+          # branches (Proton 9.0 / Wine 10.x / 11.17 / 12.x / trees without a
+          # VERSION file). Both are idempotent and a mismatch only warns, so no
+          # branch can fail because of this step.
+          python3 -B "${GITHUB_WORKSPACE}/patches/apply_wine_evr_fixes.py" .. || echo "WARN: evr-input-format inject"
           # EVR/DXVA2 视频路径补口：播放视频“白屏有声音”（mixer 拒收
           # MFT_MESSAGE_NOTIFY_START_OF_STREAM、RepaintVideo 返回 E_NOTIMPL、
           # dxva2 缺 YUV->RGB32 转换）。脚本幂等，锚点不匹配只打印不阻断。
