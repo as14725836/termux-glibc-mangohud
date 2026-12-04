@@ -143,6 +143,10 @@ def patch_class_hints(text):
     if "The virtual desktop is a normal managed window" in text:
         # the wine tree already carries the 7cc6cb88 hunk
         return text, "already"
+    if "steam_proton" not in text:
+        # trees that keep the plain process_name WM_CLASS never hit the Proton WM
+        # rules that force game windows borderless, nothing to do here
+        return text, "skip"
     i = text.find("XAllocClassHint()")
     if i < 0:
         return text, "no-match"
