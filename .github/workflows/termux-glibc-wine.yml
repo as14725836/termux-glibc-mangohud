@@ -1875,24 +1875,6 @@ jobs:
               *)        echo "ERROR: CPU topology affinity injection failed ($WINE_BRANCH): $_out" >&2; exit 1 ;;
             esac
           fi
-          # winex11 虚拟桌面（as14725836/wine@7cc6cb88 + 245b18a）
-          # proton-9.0-x86_64 是 Proton 9 树：桌面窗口误判全屏 + 整屏指针抓取外溢
-          # 同样存在。其布局（X11DRV_init_desktop(win)、无 xinput2_rawinput、
-          # WM_CLASS 用 process_name）注入器都能识别，对应段会自动 skip。
-          if [ "$WINE_BRANCH" = "proton-9.0-x86_64" ]; then
-            _inj="$GITHUB_WORKSPACE/patches/inject_winex11_virtual_desktop.py"
-            if [ -f "$_inj" ] && [ -d dlls/winex11.drv ]; then
-              _out="$(python3 "$_inj" "$PWD" 2>&1)" || _out="error"
-              printf '%s\n' "$_out"
-              _res="$(printf '%s\n' "$_out" | tail -n 1)"
-              case "$_res" in
-                injected) echo "OK: winex11 virtual desktop patches injected ($WINE_BRANCH)" ;;
-                already)  echo "OK(already): winex11 virtual desktop patches present ($WINE_BRANCH)" ;;
-                partial)  echo "WARN: winex11 virtual desktop patches partially applied ($WINE_BRANCH): $_out" ;;
-                *)        echo "WARN: winex11 virtual desktop injection skipped ($WINE_BRANCH): $_out" ;;
-              esac
-            fi
-          fi
           # DWProton 函数补丁（所有源码分支统一尝试，仅兼容者应用）
           # vanilla (wine-mirror/wine 11.0) 无 esync：应用自包含 esync/fsync 补丁
           if [ "$WINE_BRANCH" = "vanilla" ]; then
@@ -2163,6 +2145,33 @@ jobs:
           # 记录源码树绝对路径，供下一步（拆分出的编译步骤）使用
           echo "$PWD" > /tmp/wine_srcdir.txt
           echo "WINE_SRCDIR=$PWD"
+      # ============================================================
+      # winex11 虚拟桌面（as14725836/wine@7cc6cb88 + 245b18a）
+      # proton-9.0-x86_64 是 Proton 9 树：桌面窗口被误判成整屏全屏、
+      # 整屏 ClipCursor/SetCapture 会留下覆盖 X 屏幕的指针抓取，两个问题同样存在。
+      # 单独成步，避免撑爆「构建 Wine WOW64」那一步的脚本长度上限（21000 字符）。
+      # ============================================================
+      - name: winex11 虚拟桌面补丁（proton-9.0-x86_64）
+        shell: bash
+        if: ${{ github.event.inputs.wine_branch == 'proton-9.0-x86_64' }}
+        run: |
+          set -e
+          _SRC="$(cat /tmp/wine_srcdir.txt 2>/dev/null || echo wine)"
+          cd "$_SRC" 2>/dev/null || { echo "no wine source dir"; exit 0; }
+          _inj="$GITHUB_WORKSPACE/patches/inject_winex11_virtual_desktop.py"
+          if [ ! -f "$_inj" ] || [ ! -d dlls/winex11.drv ]; then
+            echo "WARN: winex11 virtual desktop injector or source tree missing"
+            exit 0
+          fi
+          _out="$(python3 "$_inj" "$PWD" 2>&1)" || _out="error"
+          printf '%s\n' "$_out"
+          _res="$(printf '%s\n' "$_out" | tail -n 1)"
+          case "$_res" in
+            injected) echo "OK: winex11 virtual desktop patches injected (proton-9.0-x86_64)" ;;
+            already)  echo "OK(already): winex11 virtual desktop patches present" ;;
+            partial)  echo "WARN: winex11 virtual desktop patches partially applied: $_out" ;;
+            *)        echo "WARN: winex11 virtual desktop injection skipped: $_out" ;;
+          esac
 
 
       # ============================================================
