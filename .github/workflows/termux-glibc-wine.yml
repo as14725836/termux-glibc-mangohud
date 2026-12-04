@@ -41,6 +41,7 @@ on:
           - proton_10.0
           - bleeding-edge
           - master
+          - dwproton/11.0-18
           - dwproton/11.0-17
           - dwproton/11.0-16
           - dwproton/11.0-14
