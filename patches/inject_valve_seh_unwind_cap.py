@@ -16,15 +16,6 @@ from pathlib import Path
 MARK = 'WINE_SEH_UNWIND_LOOP_CAP'
 CAP = 4096
 
-OLD_LOG = '''        else
-            WINE_BACKTRACE_LOG( "%p: unknown module.\\n", (void *)pc );
-'''
-NEW_LOG = '''        else if (backtrace_count++ < 64)
-            WINE_BACKTRACE_LOG( "%p: unknown module.\\n", (void *)pc );
-'''
-OLD_LOG_RIP = OLD_LOG.replace('(void *)pc', '(void *)context->Rip')
-NEW_LOG_RIP = NEW_LOG.replace('(void *)pc', '(void *)context->Rip')
-
 
 def build_done_new(sp):
     return (
@@ -62,7 +53,7 @@ def cap_file(path, kind):
     ULONG_PTR frame;
     DWORD res;
     ULONG64 last_frame = 0, last_sp = 0; /* WINE_SEH_UNWIND_LOOP_CAP */
-    unsigned int unwind_count = 0, backtrace_count = 0;
+    unsigned int unwind_count = 0;
 '''
         sp = 'context.Sp'
     else:
@@ -74,7 +65,7 @@ def cap_file(path, kind):
     ULONG_PTR frame, nested_frame;
     DWORD res;
     ULONG64 last_frame = 0, last_sp = 0; /* WINE_SEH_UNWIND_LOOP_CAP */
-    unsigned int unwind_count = 0, backtrace_count = 0;
+    unsigned int unwind_count = 0;
 '''
         sp = 'context.Rsp'
 
@@ -107,13 +98,6 @@ def cap_file(path, kind):
     if done_old not in src:
         return 'no-match:done'
     src = src.replace(done_old, build_done_new(sp), 1)
-
-    if kind == 'arm64ec':
-        if OLD_LOG in src:
-            src = src.replace(OLD_LOG, NEW_LOG, 1)
-    else:
-        if OLD_LOG_RIP in src:
-            src = src.replace(OLD_LOG_RIP, NEW_LOG_RIP, 1)
 
     path.write_text(src, errors='surrogateescape')
     return 'injected'
