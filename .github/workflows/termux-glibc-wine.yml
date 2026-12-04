@@ -2485,6 +2485,24 @@ jobs:
           [[ "$WINE_SRCDIR" = /* && -d "$WINE_SRCDIR" ]] || { echo "Invalid Wine source directory"; exit 1; }
           python3 -B "${GITHUB_WORKSPACE}/patches/apply_wine_opengl_fixes.py" "$WINE_SRCDIR"
 
+      - name: 适配 winedmo BSF 到 FFmpeg 8.x ABI（所有构建分支）
+        shell: bash
+        run: |
+          set -euo pipefail
+          # GE-Proton 等分支把 FFmpeg 的 libavcodec 子集带进 dlls/winedmo，
+          # 其中 pcm_byte_order_reverse_bsf.c 还是老的 ctx->internal /
+          # AVBitStreamFilter{filter,init} 布局，而本 workflow 用预编译
+          # FFmpeg 8.1.1 的头文件（-I/tmp/ffmpeg/include），会直接编译失败：
+          #   error: 'AVBSFContext' has no member named 'internal'
+          #   error: 'AVBitStreamFilter' has no member named 'filter'
+          # 脚本按 FFmpeg 8 的 FFBitStreamFilter / FFBSFContext 布局重写该文件，
+          # 同步 unix_private.h 声明与 unix_demuxer.c 调用点，幂等；
+          # 没有 dlls/winedmo 或结构不识别时只告警，不阻断构建。
+          [[ -s /tmp/wine_srcdir.txt ]] || { echo "Wine source marker missing"; exit 1; }
+          WINE_SRCDIR="$(cat /tmp/wine_srcdir.txt)"
+          [[ "$WINE_SRCDIR" = /* && -d "$WINE_SRCDIR" ]] || { echo "Invalid Wine source directory"; exit 1; }
+          python3 -B "${GITHUB_WORKSPACE}/patches/fix_winedmo_ffmpeg8.py" "$WINE_SRCDIR" \
+            || echo "WARN: winedmo ffmpeg8 fix skipped"
       - name: 修复 EVR 视频输入格式（所有构建分支）
         shell: bash
         run: |
