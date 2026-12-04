@@ -612,6 +612,49 @@ jobs:
           esac
           [ "$_miss" -eq 0 ] || { echo "ERROR: mfmediaengine fixes not fully applied" >&2; exit 1; }
           echo "MFMEDIAENGINE_FIX_STATUS=$_res" >> "$GITHUB_ENV"
+      - name: 应用 Kirikiri version.dll 中文修复（as14725836/wine@b0da728）
+        shell: bash
+        run: |
+          set -e
+          SRC="${WINE_SOURCE_DIR:-}"
+          if [ -z "$SRC" ] && [ -f /tmp/wine_srcdir.txt ]; then
+            SRC="$(cat /tmp/wine_srcdir.txt)"
+          fi
+          [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
+          echo "Wine source: $SRC"
+          _loader="$SRC/dlls/ntdll/loader.c"
+          if [ ! -f "$_loader" ]; then
+            echo "WARN: loader.c 不存在，跳过 Kirikiri 修复"
+            exit 0
+          fi
+          _inj="${GITHUB_WORKSPACE}/patches/apply_kirikiri_version_fix.py"
+          if [ ! -f "$_inj" ]; then
+            echo "WARN: apply_kirikiri_version_fix.py 缺失，跳过"
+            exit 0
+          fi
+          _out="$(python3 "$_inj" "$SRC" 2>&1)" || _out="error"
+          printf '%s\n' "$_out"
+          _res="$(printf '%s\n' "$_out" | tail -n 1)"
+          case "$_res" in
+            injected|already)
+              # 硬校验：两个 hunk 的关键标记都必须存在
+              grep -Fq 'struct vpatch_worker' "$_loader" \
+                || { echo "ERROR: vpatch helper 缺失"; exit 1; }
+              grep -Fq 'vpatch_version_dll( *pwm )' "$_loader" \
+                || { echo "ERROR: vpatch 调用缺失"; exit 1; }
+              grep -Fq '0x7C53D0' "$_loader" \
+                || { echo "ERROR: 解包判据缺失"; exit 1; }
+              echo "OK: Kirikiri version.dll fix applied ($_res)"
+              ;;
+            no-match)
+              echo "WARN: Kirikiri fix 注入点未匹配（该分支 loader.c 结构差异），跳过"
+              ;;
+            *)
+              echo "ERROR: Kirikiri fix 注入失败 ($_res)" >&2
+              exit 1
+              ;;
+          esac
+          echo "KIRIKIRI_FIX_STATUS=$_res" >> "$GITHUB_ENV"
       - name: 构建 Proton WOW64
         run: |
           set -e
@@ -2313,6 +2356,49 @@ jobs:
           esac
           [ "$_miss" -eq 0 ] || { echo "ERROR: mfmediaengine fixes not fully applied" >&2; exit 1; }
           echo "MFMEDIAENGINE_FIX_STATUS=$_res" >> "$GITHUB_ENV"
+      - name: 应用 Kirikiri version.dll 中文修复（as14725836/wine@b0da728）
+        shell: bash
+        run: |
+          set -e
+          SRC="${WINE_SOURCE_DIR:-}"
+          if [ -z "$SRC" ] && [ -f /tmp/wine_srcdir.txt ]; then
+            SRC="$(cat /tmp/wine_srcdir.txt)"
+          fi
+          [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
+          echo "Wine source: $SRC"
+          _loader="$SRC/dlls/ntdll/loader.c"
+          if [ ! -f "$_loader" ]; then
+            echo "WARN: loader.c 不存在，跳过 Kirikiri 修复"
+            exit 0
+          fi
+          _inj="${GITHUB_WORKSPACE}/patches/apply_kirikiri_version_fix.py"
+          if [ ! -f "$_inj" ]; then
+            echo "WARN: apply_kirikiri_version_fix.py 缺失，跳过"
+            exit 0
+          fi
+          _out="$(python3 "$_inj" "$SRC" 2>&1)" || _out="error"
+          printf '%s\n' "$_out"
+          _res="$(printf '%s\n' "$_out" | tail -n 1)"
+          case "$_res" in
+            injected|already)
+              # 硬校验：两个 hunk 的关键标记都必须存在
+              grep -Fq 'struct vpatch_worker' "$_loader" \
+                || { echo "ERROR: vpatch helper 缺失"; exit 1; }
+              grep -Fq 'vpatch_version_dll( *pwm )' "$_loader" \
+                || { echo "ERROR: vpatch 调用缺失"; exit 1; }
+              grep -Fq '0x7C53D0' "$_loader" \
+                || { echo "ERROR: 解包判据缺失"; exit 1; }
+              echo "OK: Kirikiri version.dll fix applied ($_res)"
+              ;;
+            no-match)
+              echo "WARN: Kirikiri fix 注入点未匹配（该分支 loader.c 结构差异），跳过"
+              ;;
+            *)
+              echo "ERROR: Kirikiri fix 注入失败 ($_res)" >&2
+              exit 1
+              ;;
+          esac
+          echo "KIRIKIRI_FIX_STATUS=$_res" >> "$GITHUB_ENV"
       # ============================================================
       # fshack AMD FSR 补丁（自适应：仅对结构兼容的源码树生效，否则跳过）
       # ============================================================
