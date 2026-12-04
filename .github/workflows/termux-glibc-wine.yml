@@ -543,6 +543,18 @@ jobs:
             echo "DWProton Termux patchset: $PATCHSET_SHA256 (esync backport skipped; native sync preserved)"
           fi
 
+      - name: 应用 windowscodecs JPEG 截断流容错（as14725836/wine@ce32a9ee）
+        shell: bash
+        run: |
+          set -e
+          SRC="${WINE_SOURCE_DIR:-}"
+          if [ -z "$SRC" ] && [ -f /tmp/wine_srcdir.txt ]; then
+            SRC="$(cat /tmp/wine_srcdir.txt)"
+          fi
+          [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
+          echo "Wine source: $SRC"
+          python3 "${GITHUB_WORKSPACE}/patches/inject_windowscodecs_jpeg_eoi.py" "$SRC"
+
       - name: 构建 Proton WOW64
         run: |
           set -e
@@ -2190,6 +2202,17 @@ jobs:
             *)        echo "WARN: winex11 virtual desktop injection skipped: $_out" ;;
           esac
 
+      - name: 应用 windowscodecs JPEG 截断流容错（as14725836/wine@ce32a9ee）
+        shell: bash
+        run: |
+          set -e
+          SRC="${WINE_SOURCE_DIR:-}"
+          if [ -z "$SRC" ] && [ -f /tmp/wine_srcdir.txt ]; then
+            SRC="$(cat /tmp/wine_srcdir.txt)"
+          fi
+          [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
+          echo "Wine source: $SRC"
+          python3 "${GITHUB_WORKSPACE}/patches/inject_windowscodecs_jpeg_eoi.py" "$SRC"
 
       # ============================================================
       # fshack AMD FSR 补丁（自适应：仅对结构兼容的源码树生效，否则跳过）
