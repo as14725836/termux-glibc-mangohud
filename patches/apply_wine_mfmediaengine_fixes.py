@@ -168,10 +168,17 @@ def rewrite_events(src):
 def ensure_autoplay(src):
     if "starting playback implicitly" in src:
         return src, "already"
-    anchor = "    start_playback = engine->flags & FLAGS_ENGINE_PLAY_PENDING;\n"
-    if anchor not in src:
-        return src, "miss"
-    return src.replace(anchor, anchor + AUTOPLAY, 1), "ok"
+    # Two known upstream layouts:
+    #   dwproton / patched wine: start_playback = engine->flags & FLAGS_ENGINE_PLAY_PENDING;
+    #   vanilla wine 11.x:       start_playback = (engine->flags & FLAGS_ENGINE_PLAY_PENDING) || !(engine->flags & FLAGS_ENGINE_PAUSED);
+    anchors = (
+        "    start_playback = engine->flags & FLAGS_ENGINE_PLAY_PENDING;\n",
+        "    start_playback = (engine->flags & FLAGS_ENGINE_PLAY_PENDING) || !(engine->flags & FLAGS_ENGINE_PAUSED);\n",
+    )
+    for anchor in anchors:
+        if anchor in src:
+            return src.replace(anchor, anchor + AUTOPLAY, 1), "ok"
+    return src, "miss"
 
 
 def ensure_canplaythrough(src):
