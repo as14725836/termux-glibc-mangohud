@@ -559,6 +559,22 @@ jobs:
             echo "DWProton Termux patchset: $PATCHSET_SHA256 (esync backport skipped; native sync preserved)"
           fi
 
+      - name: 降低 D2D DrawGeometry stroke style FIXME 噪音
+        shell: bash
+        run: |
+          set -e
+          SRC="${WINE_SOURCE_DIR:-}"
+          if [ -z "$SRC" ] && [ -f /tmp/wine_srcdir.txt ]; then
+            SRC="$(cat /tmp/wine_srcdir.txt)"
+          fi
+          [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
+          echo "Wine source: $SRC"
+          _d2d_out="$(python3 "${GITHUB_WORKSPACE}/patches/inject_d2d1_draw_geometry_stroke_style.py" "$SRC" | tail -1)"
+          echo "d2d1 stroke style: $_d2d_out"
+          case "$_d2d_out" in
+            injected|already|skip) ;;
+            *) echo "ERROR: d2d1 stroke style injection failed: $_d2d_out" >&2; exit 1 ;;
+          esac
       - name: 应用 win32u 字体灰度渲染修复（无环境变量）
         shell: bash
         run: |
@@ -2303,6 +2319,22 @@ jobs:
             *)        echo "WARN: winex11 virtual desktop injection skipped: $_out" ;;
           esac
 
+      - name: 降低 D2D DrawGeometry stroke style FIXME 噪音
+        shell: bash
+        run: |
+          set -e
+          SRC="${WINE_SOURCE_DIR:-}"
+          if [ -z "$SRC" ] && [ -f /tmp/wine_srcdir.txt ]; then
+            SRC="$(cat /tmp/wine_srcdir.txt)"
+          fi
+          [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
+          echo "Wine source: $SRC"
+          _d2d_out="$(python3 "${GITHUB_WORKSPACE}/patches/inject_d2d1_draw_geometry_stroke_style.py" "$SRC" | tail -1)"
+          echo "d2d1 stroke style: $_d2d_out"
+          case "$_d2d_out" in
+            injected|already|skip) ;;
+            *) echo "ERROR: d2d1 stroke style injection failed: $_d2d_out" >&2; exit 1 ;;
+          esac
       - name: 应用 win32u 字体灰度渲染修复（无环境变量）
         shell: bash
         run: |
