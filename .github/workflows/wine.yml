@@ -1150,6 +1150,26 @@ jobs:
           esac
           echo "imopara2 self-check: $(grep -c 'ignoring fatal init failure' dlls/ntdll/loader.c 2>/dev/null || echo 0)"
       # ============================================================
+      # EVR 视频修复（as14725836/wine 最近 11 个 EVR 提交，所有分支）
+      # evr.c 输入格式白名单 + dxva2/mf-samples/mixer-cpu/d3d9 修复，
+      # 全部为幂等语义注入器，锚点不匹配只告警，不阻断构建。
+      # ============================================================
+      - name: Apply EVR video fixes (all branches)
+        shell: bash
+        run: |
+          set -eux
+          cd "${WINE_SOURCE_DIR}/source"
+          _P="${GITHUB_WORKSPACE}/patches"
+          if [ -f dlls/evr/evr.c ]; then
+            python3 -B "$_P/apply_wine_evr_fixes.py" .. || echo "WARN: evr-input-format inject"
+          else
+            echo "WARN: dlls/evr/evr.c missing, skip evr-input-format inject"
+          fi
+          python3 "$_P/wow64/fix_evr_dxva2.py" .. || echo "WARN: evr-dxva2 inject"
+          python3 "$_P/wow64/fix_evr_mf_samples.py" .. || echo "WARN: evr-mf-samples inject"
+          python3 "$_P/wow64/fix_evr_mf_mixer_cpu.py" .. || echo "WARN: evr-mf-mixer-cpu inject"
+          python3 "$_P/wow64/fix_d3d9_stretchrect_sysmem.py" .. || echo "WARN: d3d9-stretch-sysmem inject"
+      # ============================================================
       # CPU topology from process affinity (commit 643ba91, all branches)
       # ============================================================
       - name: Apply CPU topology from affinity patch
