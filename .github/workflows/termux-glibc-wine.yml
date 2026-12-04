@@ -414,6 +414,13 @@ jobs:
           mkdir -p "$BUILD_DIR/proton"
           cd "$BUILD_DIR/proton"
           # ValveSoftware/Proton 是超级项目；其他选项仍直接提供 Wine 源码。
+          # dwproton/* 只存在于 as14725836/wine；若仍用默认的
+          # WinNative-Emu/proton-wine，克隆会报「分支不存在」而直接失败，
+          # 这里按分支前缀自动纠正到真正的仓库。
+          if [[ "$PROTON_BRANCH" == dwproton/* && "$PROTON_REPO" == "WinNative-Emu/proton-wine" ]]; then
+            echo "dwproton/* 分支不在 ${PROTON_REPO}，改用 as14725836/wine"
+            PROTON_REPO="as14725836/wine"
+          fi
           echo "Proton 源码仓库: ${PROTON_REPO}"
           echo "Proton 分支: ${PROTON_BRANCH}"
           if [ "$PROTON_REPO" = "ValveSoftware/Proton" ]; then
