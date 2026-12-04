@@ -446,14 +446,53 @@ fi
 # 都会让后面的连锁失败。先跑一遍，再用「已应用就跳过」补跑几轮，
 # 让后一轮利用前一轮补全的上下文把剩余 hunk 补上。
 # APPLY_STRICT 已经是全局默认 1（见脚本头部），此处无需重设。
-for _round in 1 2 3; do
-  _before=$PATCH_FAILED
-  apply_dir "$GF/ge-video-rework" "ge-video-rework(r$_round)"
-  if [ "$PATCH_FAILED" = "$_before" ]; then
-    log "  ge-video-rework 第 $_round 轮无新增失败，停止重试"
-    break
+#
+# 关键：这一组必须「整组生效或整组不生效」。
+# 它在 pin 上永远有一批 hunk 对不上（本仓库实测 r1 失败 5 份、r2/r3 全失败），
+# 只要一半打上，树就自相矛盾：
+#   * 0001 把 dlls/winegstreamer 改名进 dlls/winedmo 并删掉 winegstreamer，
+#     但 upstream 的 dlls/ir50_32、dlls/iyuv_32 仍然 IMPORT winegstreamer
+#     → ld: 找不到 -lwinegstreamer
+#   * 0001 是 GE 版 winedmo，缺 pin 版 mpg4c32 依赖的导出
+#     → undefined reference to winedmo_create_wmv_decoder
+# 所以先做一次 git 快照，只要本组有新增失败就整体回滚；
+# 回滚后 winedmo 回到 pin 版本（FFmpeg 7 私有 API），由 workflow 里
+# fix_winedmo_ffmpeg8.py 那个独立步骤把 ABI 修到 FFmpeg 8。
+_GE_VIDEO_REWORK_OK=0
+if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
+  git add -A >/dev/null 2>&1 || true
+  git -c user.email=ge@local -c user.name=ge commit -q -m "ge-prep: snapshot before ge-video-rework" >/dev/null 2>&1 || true
+  _gv_snapshot="$(git rev-parse HEAD)"
+  _gv_fail_before=$PATCH_FAILED
+  for _round in 1 2 3; do
+    _before=$PATCH_FAILED
+    apply_dir "$GF/ge-video-rework" "ge-video-rework(r$_round)"
+    if [ "$PATCH_FAILED" = "$_before" ]; then
+      log "  ge-video-rework 第 $_round 轮无新增失败，停止重试"
+      break
+    fi
+  done
+  if [ "$PATCH_FAILED" = "$_gv_fail_before" ]; then
+    _GE_VIDEO_REWORK_OK=1
+  else
+    log "  WARN: ge-video-rework 有 $((PATCH_FAILED - _gv_fail_before)) 份未完整应用 → 整组回滚"
+    log "        （回滚后 winedmo 用 pin 版本，由 fix_winedmo_ffmpeg8.py 适配 FFmpeg 8）"
+    git reset -q --hard "$_gv_snapshot"
+    git clean -qfd >/dev/null 2>&1 || true
+    PATCH_FAILED=$_gv_fail_before
   fi
-done
+else
+  # 没有 git 历史时退化为旧行为（逐份 strict 跳过）
+  for _round in 1 2 3; do
+    _before=$PATCH_FAILED
+    apply_dir "$GF/ge-video-rework" "ge-video-rework(r$_round)"
+    if [ "$PATCH_FAILED" = "$_before" ]; then
+      log "  ge-video-rework 第 $_round 轮无新增失败，停止重试"
+      break
+    fi
+  done
+  [ "$PATCH_FAILED" = "${_gv_fail_before:-0}" ] && _GE_VIDEO_REWORK_OK=1 || true
+fi
 
 # --------------------------------------------------------------
 # 6.7 proton-ds5-haptic 组（默认跳过）
@@ -596,10 +635,14 @@ fi
 # 判据：dlls/winedmo/Makefile.in 里应当出现 winedmo_classes.idl
 # （只有在重写后的 SOURCES 列表里才有）。
 if [ -f dlls/winedmo/Makefile.in ]; then
-  if ! grep -q 'winedmo_classes.idl' dlls/winedmo/Makefile.in; then
+  if [ "$_GE_VIDEO_REWORK_OK" = "1" ] && ! grep -q 'winedmo_classes.idl' dlls/winedmo/Makefile.in; then
     die "ge-video-rework 未完整生效：dlls/winedmo/Makefile.in 缺 winedmo_classes.idl"
   fi
-  log "  OK: dlls/winedmo/Makefile.in 已是 ge-video-rework 版本"
+  if [ "$_GE_VIDEO_REWORK_OK" = "1" ]; then
+    log "  OK: dlls/winedmo/Makefile.in 已是 ge-video-rework 版本"
+  else
+    log "  已整组回滚 ge-video-rework，dlls/winedmo 保持 pin 版本（由 fix_winedmo_ffmpeg8.py 适配 FFmpeg 8）"
+  fi
 fi
 
 # --------------------------------------------------------------
@@ -719,7 +762,8 @@ grep -q 'WINE_VERSION\|Copyright' configure || die "configure 内容异常"
 if [ -f dlls/winedmo/libavcodec/pcm_byte_order_reverse_bsf.c ]; then
   if grep -q 'AVBSFInternal' dlls/winedmo/libavcodec/pcm_byte_order_reverse_bsf.c 2>/dev/null; then
     log "  WARN: pcm_byte_order_reverse_bsf.c 仍是 FFmpeg 7.x 私有 API 版本"
-    log "        （ge-video-rework 未生效，dlls/winedmo 编译会失败）"
+    log "        （ge-video-rework 已整组回滚；由 workflow 的"
+    log "          fix_winedmo_ffmpeg8.py 步骤把 ABI 适配到 FFmpeg 8）"
   else
     log "  OK: pcm_byte_order_reverse_bsf.c 已是 ge-video-rework 版本"
   fi
