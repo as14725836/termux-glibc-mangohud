@@ -25,17 +25,21 @@ on:
         default: 'proton_11.0'
         type: choice
         options:
+          # 分支必须存在于对应 proton_repo，否则克隆阶段就会失败。
+          # 原本列在这里但任何可选仓库都没有的分支（main、ge-proton11-bionic、
+          # ge-proton11-5-bionic-staging）已移除；GE-Proton 请走 ge.yml。
+          #   proton_* / experimental_* / bleeding-edge -> WinNative-Emu|GameNative|ValveSoftware
+          #   proton_11.0-2 -> GameNative/proton-wine
+          #   proton-9.0-arm64ec / master -> Pipetto-crypto/wine
+          #   dwproton/* -> dawn.wine/dawn-winery/wine-dwproton
           - proton_11.0
           - proton_9.0
           - experimental_10.0
           - experimental_11.0
           - proton_11.0-2
           - proton-9.0-arm64ec
-          - ge-proton11-5-bionic-staging
           - proton_10.0
-          - ge-proton11-bionic
           - bleeding-edge
-          - main
           - master
           - dwproton/11.0-17
           - dwproton/11.0-16
@@ -414,12 +418,23 @@ jobs:
           mkdir -p "$BUILD_DIR/proton"
           cd "$BUILD_DIR/proton"
           # ValveSoftware/Proton 是超级项目；其他选项仍直接提供 Wine 源码。
-          # dwproton/* 只存在于 as14725836/wine；若仍用默认的
-          # WinNative-Emu/proton-wine，克隆会报「分支不存在」而直接失败，
-          # 这里按分支前缀自动纠正到真正的仓库。
-          if [[ "$PROTON_BRANCH" == dwproton/* && "$PROTON_REPO" == "WinNative-Emu/proton-wine" ]]; then
-            echo "dwproton/* 分支不在 ${PROTON_REPO}，改用 as14725836/wine"
-            PROTON_REPO="as14725836/wine"
+          # 分支所在仓库与默认值不一致时自动纠正，否则克隆阶段就报「分支不存在」：
+          #   dwproton/*         -> dawn.wine/dawn-winery/wine-dwproton（as14725836/wine 只有
+          #                        upgrade/dwproton-11.0-17，没有 dwproton/11.0-1x）
+          #   proton_11.0-2      -> GameNative/proton-wine
+          #   proton-9.0-arm64ec -> Pipetto-crypto/wine
+          #   master             -> Pipetto-crypto/wine
+          # 显式选了其它 proton_repo 时保持用户的选择不变。
+          if [ "$PROTON_REPO" = "WinNative-Emu/proton-wine" ]; then
+            case "$PROTON_BRANCH" in
+              dwproton/*)         PROTON_REPO="dawn.wine/dawn-winery/wine-dwproton" ;;
+              proton_11.0-2)      PROTON_REPO="GameNative/proton-wine" ;;
+              proton-9.0-arm64ec) PROTON_REPO="Pipetto-crypto/wine" ;;
+              master)             PROTON_REPO="Pipetto-crypto/wine" ;;
+            esac
+            if [ "$PROTON_REPO" != "WinNative-Emu/proton-wine" ]; then
+              echo "分支 ${PROTON_BRANCH} 不在默认仓库，自动改用 ${PROTON_REPO}"
+            fi
           fi
           echo "Proton 源码仓库: ${PROTON_REPO}"
           echo "Proton 分支: ${PROTON_BRANCH}"
