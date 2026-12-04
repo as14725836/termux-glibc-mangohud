@@ -613,7 +613,7 @@ fi
 # --------------------------------------------------------------
 if [ -f configure.ac ] && ! grep -q 'WINE_CONFIG_MAKEFILE(dlls/winegstreamer)' configure.ac; then
   _gst_users="$(
-    grep -l -E '^(DELAY)?IMPORTS[[:space:]]*=.*winegstreamer' dlls/*/Makefile.in 2>/dev/null \
+    { grep -l -E '^(DELAY)?IMPORTS[[:space:]]*=.*winegstreamer' dlls/*/Makefile.in 2>/dev/null || true; } \
       | sed 's|^dlls/||; s|/Makefile.in$||'
   )"
   if [ -n "$_gst_users" ]; then
