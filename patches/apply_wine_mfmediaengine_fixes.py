@@ -251,14 +251,16 @@ def ensure_apply_volume(src):
 
 
 def ensure_build_stamp(src):
+    """Log the mode decision without splitting the if/else chain that sets it."""
     if "termux_mf_build" in src:
         return src, "already"
-    m = re.search(
-        r"^(?:[ \t]+engine->mode = MEDIA_ENGINE_(?:RENDERING|FRAME_SERVER|AUDIO)_MODE;\n)+",
-        src, re.M)
-    if not m:
+    pos = src.find("IMFAttributes_GetUINT64(attributes, &MF_MEDIA_ENGINE_PLAYBACK_HWND, &playback_hwnd);")
+    if pos < 0:
         return src, "skip"
-    return src[:m.end()] + BUILD_STAMP + src[m.end():], "ok"
+    idx = src.find("\n    return S_OK;\n", pos)
+    if idx < 0:
+        return src, "skip"
+    return src[:idx + 1] + BUILD_STAMP + src[idx + 1:], "ok"
 
 
 def ensure_tick(src):
