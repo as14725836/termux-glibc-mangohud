@@ -612,19 +612,22 @@ fi
 #      的模块裁剪；只裁「确实依赖 winegstreamer」的模块，其余保持不动。
 # --------------------------------------------------------------
 if [ -f configure.ac ] && ! grep -q 'WINE_CONFIG_MAKEFILE(dlls/winegstreamer)' configure.ac; then
-  # find/xargs 比 shell 通配更稳：不依赖 glob 展开、也不怕路径数量。
+  # find/xargs 比 shell 通配更稳；注意 -maxdepth 要容得下
+  # dlls/<module>/Makefile.in（相对 . 是第 3 层，直接对 dlls 用 -maxdepth 2 会漏）。
   _gst_users="$(
-    find dlls -maxdepth 2 -name Makefile.in -print0 2>/dev/null \
+    find . -maxdepth 3 -type f -path './dlls/*/Makefile.in' -print0 2>/dev/null \
       | xargs -0 -r grep -l -E '^(DELAY)?IMPORTS[[:space:]]*=.*winegstreamer' 2>/dev/null \
-      | sed 's|^dlls/||; s|/Makefile.in$||'
+      | sed 's|^\./dlls/||; s|/Makefile.in$||'
   )" || true
-  # 兜底：ir50_32 在 pin 里固定 IMPORT winegstreamer（见 upstream
-  # dlls/ir50_32/Makefile.in），无论扫描结果如何都要一并处理，
+  # 兜底：pin 里这两个模块固定 IMPORT winegstreamer（upstream
+  # dlls/ir50_32、dlls/iyuv_32），扫描漏掉也要一并剔除，
   # 否则链接期必然 ld: 找不到 -lwinegstreamer。
-  case " $_gst_users " in
-    *" ir50_32 "*) ;;
-    *) if [ -f dlls/ir50_32/Makefile.in ]; then _gst_users="$_gst_users ir50_32"; fi ;;
-  esac
+  for _m in ir50_32 iyuv_32; do
+    case " $_gst_users " in
+      *" $_m "*) ;;
+      *) if [ -f "dlls/$_m/Makefile.in" ]; then _gst_users="$_gst_users $_m"; fi ;;
+    esac
+  done
   log "winegstreamer 不在构建中；待剔除模块: ${_gst_users:-<none>}"
   for _m in $_gst_users; do
     if grep -q "WINE_CONFIG_MAKEFILE(dlls/$_m)" configure.ac; then
