@@ -1170,6 +1170,30 @@ jobs:
           python3 "$_P/wow64/fix_evr_mf_mixer_cpu.py" .. || echo "WARN: evr-mf-mixer-cpu inject"
           python3 "$_P/wow64/fix_d3d9_stretchrect_sysmem.py" .. || echo "WARN: d3d9-stretch-sysmem inject"
       # ============================================================
+      # winex11 虚拟桌面（as14725836/wine@7cc6cb88 + 245b18a，所有分支）
+      # 1) 桌面窗口不再被误判为全屏，保留标题栏与最小化/最大化/关闭按钮；
+      # 2) 整屏 ClipCursor / SetCapture 不再留下覆盖整个 X 屏幕的指针抓取。
+      # 注入器按锚点匹配，兼容 Proton 9 / Proton 10/11 布局，幂等。
+      # ============================================================
+      - name: Apply winex11 virtual desktop fixes (all branches)
+        shell: bash
+        run: |
+          set -eux
+          cd "${WINE_SOURCE_DIR}/source"
+          _inj="${GITHUB_WORKSPACE}/patches/inject_winex11_virtual_desktop.py"
+          if [ -f "$_inj" ] && [ -d dlls/winex11.drv ]; then
+            _out="$(python3 "$_inj" "$PWD" 2>&1)" || _out="error"
+            printf '%s\n' "$_out"
+            _res="$(printf '%s\n' "$_out" | tail -n 1)"
+            case "$_res" in
+              injected|already) echo "OK: winex11 virtual desktop patches present ($_res)" ;;
+              partial)          echo "WARN: winex11 virtual desktop partially applied: $_out" ;;
+              *)                echo "WARN: winex11 virtual desktop injection skipped: $_out" ;;
+            esac
+          else
+            echo "WARN: winex11 virtual desktop injector or source tree missing"
+          fi
+      # ============================================================
       # CPU topology from process affinity (commit 643ba91, all branches)
       # ============================================================
       - name: Apply CPU topology from affinity patch
