@@ -1194,41 +1194,61 @@ jobs:
             echo "WARN: winex11 virtual desktop injector or source tree missing"
           fi
       # ============================================================
+      # MF MediaEngine frame-server 修复（as14725836/wine 7 个提交，所有分支）
+      # 自动播放隐式启动、事件上报、音量覆盖、忽略 frame-server 静音请求，
+      # 包含 vanilla wine 11.x autoplay anchor 加固。幂等。
+      # ============================================================
+      - name: Apply MF MediaEngine frame-server fixes (all branches)
+        shell: bash
+        run: |
+          set -eux
+          cd "${WINE_SOURCE_DIR}/source"
+          if [ ! -f dlls/mfmediaengine/main.c ]; then
+            echo "WARN: dlls/mfmediaengine/main.c missing, skip MF MediaEngine patch"
+            exit 0
+          fi
+          _inj="${GITHUB_WORKSPACE}/patches/apply_wine_mfmediaengine_fixes.py"
+          if [ ! -f "$_inj" ]; then
+            echo "WARN: apply_wine_mfmediaengine_fixes.py not found, skip"
+            exit 0
+          fi
+          _out="$(python3 "$_inj" "$PWD" 2>&1)" || _out="error"
+          printf '%s\n' "$_out"
+          _res="$(printf '%s\n' "$_out" | tail -n 1)"
+          case "$_res" in
+            injected|already) echo "OK: MF MediaEngine frame-server fixes present ($_res)" ;;
+            partial)          echo "WARN: MF MediaEngine fixes partially applied: $_out" ;;
+            *)                echo "WARN: MF MediaEngine injection returned $_res, skipped" ;;
+          esac
+          echo "mfmediaengine self-check: $(grep -c 'termux_event_notify' dlls/mfmediaengine/main.c 2>/dev/null || echo 0)"
+      # ============================================================
       # CPU topology from process affinity (commit 643ba91, all branches)
+      # 用分支无关注入器替代旧 git patch，兼容新旧 Wine 布局；
+      # 最近加固 b761e4f 保留 host cpu_count 不变量。no-match 只告警。
       # ============================================================
       - name: Apply CPU topology from affinity patch
         shell: bash
         run: |
           set -eux
           cd "${WINE_SOURCE_DIR}/source"
-          _PATCH_URL="https://github.com/as14725836/wine/commit/643ba91409e1de499718ada4bb5b3c58968b7371.patch"
-          _P="${TMPDIR:-/tmp}/wine-cpu-topology-affinity.patch"
           if [ ! -f dlls/ntdll/unix/system.c ]; then
             echo "WARN: dlls/ntdll/unix/system.c missing, skip CPU topology patch"
             exit 0
           fi
-          if grep -q 'derive default CPU topology from process affinity' dlls/ntdll/unix/system.c 2>/dev/null; then
-            echo "OK(already): system.c already has CPU topology affinity mapping"
+          _inj="${GITHUB_WORKSPACE}/patches/inject_cpu_topology_affinity.py"
+          if [ ! -f "$_inj" ]; then
+            echo "WARN: inject_cpu_topology_affinity.py not found, skip"
             exit 0
           fi
-          if grep -q 'sched_getaffinity( 0, sizeof(set), &set )' dlls/ntdll/unix/system.c 2>/dev/null; then
-            echo "OK(already): system.c already derives CPU topology from sched_getaffinity()"
-            exit 0
-          fi
-          curl -fsSL --retry 2 -o "$_P" "$_PATCH_URL" || {
-            echo "WARN: CPU topology patch download failed, skip"; exit 0; }
-          _out="$(patch -p1 --batch --dry-run --forward --no-backup-if-mismatch --fuzz=3 < "$_P" 2>&1)" || true
-          if echo "$_out" | grep -qE 'FAILED|hunk ignored|can.t find file'; then
-            echo "WARN: CPU topology patch incompatible with current source, skip"
-            echo "$_out" | grep -E 'FAILED|hunk ignored' | head -5 || true
-          elif patch -p1 --batch --forward --no-backup-if-mismatch --fuzz=3 < "$_P" >/dev/null 2>&1; then
-            echo "OK: CPU topology from affinity patch applied"
-          else
-            echo "WARN: CPU topology patch apply failed, skip"
-          fi
-          rm -f "$_P"
+          _out="$(python3 "$_inj" "$PWD" 2>&1)" || _out="error"
+          printf '%s\n' "$_out"
+          _res="$(printf '%s\n' "$_out" | tail -n 1)"
+          case "$_res" in
+            injected|already) echo "OK: CPU topology from affinity present ($_res)" ;;
+            no-match)         echo "WARN: CPU topology injector found no matching anchor (e.g. arm64ec tree), skipped" ;;
+            *)                echo "WARN: CPU topology injector returned $_res, skipped" ;;
+          esac
           echo "cpu-topology self-check: sched_getaffinity=$(grep -c 'sched_getaffinity( 0, sizeof(set), &set )' dlls/ntdll/unix/system.c 2>/dev/null || echo 0)"
-      # ============================================================
       - name: 应用 adapted-11.18 补丁 (quartz colour / qasf asf / termux-dns)
 
         shell: bash
