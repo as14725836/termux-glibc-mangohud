@@ -1956,26 +1956,36 @@ jobs:
 
             echo "GE pin commit: $COMMIT_HASH"
             echo "GE wine 版本: $WINE_VERSION_ACTUAL"
+           elif [ "$WINE_BRANCH" = "vanilla" ]; then
 
-          elif [ "$WINE_BRANCH" = "vanilla" ]; then
+             echo "处理 Vanilla"
 
-            echo "处理 Vanilla"
+             # vanilla=latest 沿用原定制仓库；指定版本时改从官方 wine-mirror 克隆，
+             # 否则 brunodev85/wine-10.10-custom 没有 wine-<version> tag，
+             # git checkout 会直接失败（例如 wine_version=10.15）。
+             VANILLA_REPO="https://github.com/brunodev85/wine-10.10-custom.git"
+             if [ "$WINE_VERSION" != "latest" ]; then
 
-            git clone \
-              https://github.com/brunodev85/wine-10.10-custom.git \
-              wine
+               VANILLA_REPO="https://github.com/wine-mirror/wine.git"
 
-            SOURCE_DIR="wine"
+             fi
 
-            cd "$SOURCE_DIR"
+             git clone \
+               "$VANILLA_REPO" \
+               wine
 
-            git config advice.detachedHead false
+             SOURCE_DIR="wine"
 
-            if [ "$WINE_VERSION" != "latest" ]; then
+             cd "$SOURCE_DIR"
 
-              git checkout "wine-$WINE_VERSION"
+             git config advice.detachedHead false
 
-            fi
+             if [ "$WINE_VERSION" != "latest" ]; then
+
+               git checkout "wine-$WINE_VERSION"
+
+             fi
+
 
             WINE_VERSION_ACTUAL="$(
               git describe --tags --abbrev=0 \
