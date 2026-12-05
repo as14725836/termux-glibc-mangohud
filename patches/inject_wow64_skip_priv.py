@@ -63,16 +63,24 @@ static BOOL wow64_skip_priv_instruction( I386_CONTEXT *ctx )
 
 """
 
-CALL = r"""        if (code == 0x0d && wow64_skip_priv_instruction( &ctx32.i386 ))
+CALL = r"""
+    if (ptrs->ExceptionRecord->ExceptionCode == EXCEPTION_PRIV_INSTRUCTION &&
+        current_machine == IMAGE_FILE_MACHINE_I386)
+    {
+        I386_CONTEXT priv_ctx = { 0 };
+        priv_ctx.ContextFlags = CONTEXT_I386_ALL;
+        pBTCpuGetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &priv_ctx );
+        FIXME( "wow64: privileged instr at %08lx\n", priv_ctx.Eip );
+        if (wow64_skip_priv_instruction( &priv_ctx ))
         {
-            TRACE( "skipping privileged instruction at %08lx\n", ctx32.i386.Eip - 1 );
-            pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx32.i386 );
-            return STATUS_SUCCESS;
+            pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &priv_ctx );
+            return;
         }
+    }
 """
 
-FUNC_ANCHOR = "NTSTATUS WINAPI Wow64RaiseException( int code, EXCEPTION_RECORD *rec )"
-IF_ANCHOR = "        if (code == -1) break;"
+FUNC_ANCHOR = "void WINAPI Wow64PassExceptionToGuest( EXCEPTION_POINTERS *ptrs )"
+IF_ANCHOR = "    call_user_exception_dispatcher( &rec32, NULL, ptrs->ContextRecord );"
 
 
 def log(msg):
@@ -110,7 +118,9 @@ def main():
         return 0
 
     text = text.replace(FUNC_ANCHOR, HELPER + FUNC_ANCHOR, 1)
-    text = text.replace(IF_ANCHOR, IF_ANCHOR + "\n" + CALL.rstrip("\n"), 1)
+    # insert CALL just before dispatching to the 32-bit SEH handler
+    anchor_pos = text.find(IF_ANCHOR)
+    text = text[:anchor_pos] + CALL + text[anchor_pos:]
     write_text(path, text)
     log("wow64/syscall.c: injected privileged-instruction skip helper")
     print("injected")
