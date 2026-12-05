@@ -88,12 +88,25 @@ def has_real_icu(root):
     return False
 
 
+def count_exports(text):
+    return sum(1 for line in text.splitlines() if line.startswith("@ "))
+
+
 def ensure_spec(root):
     """写入 dlls/icu/{Makefile.in,icu.spec}；返回是否有改动。"""
     with open(SPEC_SRC, "r", encoding="utf-8") as f:
         spec = f.read()
 
     dll_dir = os.path.join(root, "dlls", "icu")
+    existing = os.path.join(dll_dir, "icu.spec")
+    if os.path.isfile(existing):
+        cur = read_text(existing)
+        # 防降级：现有导出表比 11.6 更丰富时保持原样
+        if count_exports(cur) > count_exports(spec):
+            log("dlls/icu/icu.spec: 现有导出表更丰富（%d > %d），保持原样"
+                % (count_exports(cur), count_exports(spec)))
+            return False
+
     if not os.path.isdir(dll_dir):
         os.makedirs(dll_dir)
         log("mkdir dlls/icu")
