@@ -69,6 +69,9 @@ class ValveSehUnwindCapTest(unittest.TestCase):
         for name, text in outs.items():
             self.assertIn('WINE_SEH_UNWIND_LOOP_CAP', text)
             self.assertIn('unwind_count > 4096', text)
+            self.assertIn('pc not advancing', text)
+            self.assertIn('seh unwind cap active', text)
+            self.assertIn('last_pc', text)
             self.assertNotIn('backtrace_count', text)
         r2, outs2 = self._run(outs)
         self.assertIn('already', r2.stdout)
