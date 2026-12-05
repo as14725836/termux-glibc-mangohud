@@ -619,6 +619,18 @@ jobs:
           echo "Wine source: $SRC"
           python3 "${GITHUB_WORKSPACE}/patches/inject_windowscodecs_jpeg_eoi.py" "$SRC"
 
+      - name: 应用 cabinet Compression API（已有实现自动跳过）
+        shell: bash
+        run: |
+          set -e
+          SRC="${WINE_SOURCE_DIR:-}"
+          if [ -z "$SRC" ] && [ -f /tmp/wine_srcdir.txt ]; then
+            SRC="$(cat /tmp/wine_srcdir.txt)"
+          fi
+          [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
+          # as14725836/wine@83b3bc9；保留分支已有实现，仅补齐缺失项。
+          python3 "${GITHUB_WORKSPACE}/patches/inject_cabinet_compressapi.py" "$SRC"
+
       - name: 同步 Wine 11.6 ICU 导出层（Wine < 10.20 分支）
         shell: bash
         run: |
@@ -2411,6 +2423,18 @@ jobs:
           [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
           echo "Wine source: $SRC"
           python3 "${GITHUB_WORKSPACE}/patches/inject_windowscodecs_jpeg_eoi.py" "$SRC"
+
+      - name: 应用 cabinet Compression API（已有实现自动跳过）
+        shell: bash
+        run: |
+          set -e
+          SRC="${WINE_SOURCE_DIR:-}"
+          if [ -z "$SRC" ] && [ -f /tmp/wine_srcdir.txt ]; then
+            SRC="$(cat /tmp/wine_srcdir.txt)"
+          fi
+          [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
+          # as14725836/wine@83b3bc9；保留分支已有实现，仅补齐缺失项。
+          python3 "${GITHUB_WORKSPACE}/patches/inject_cabinet_compressapi.py" "$SRC"
 
       - name: 同步 Wine 11.6 ICU 导出层（Wine < 10.20 分支）
         shell: bash
