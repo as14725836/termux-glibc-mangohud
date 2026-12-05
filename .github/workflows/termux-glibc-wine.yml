@@ -673,6 +673,19 @@ jobs:
           # 旧 Wine 返回 E_NOTIMPL 会被转成 C++ 异常导致游戏退出。
           # 脚本仅修补 E_NOTIMPL 与 IAgileObject 查询，已修复的树自动 skip。
           python3 "${GITHUB_WORKSPACE}/patches/inject_uisettings_agile_color.py" "$SRC"
+      - name: wow64 跳过 Themida 特权指令（所有分支）
+        shell: bash
+        run: |
+          set -e
+          SRC="${WINE_SOURCE_DIR:-}"
+          if [ -z "$SRC" ] && [ -f /tmp/wine_srcdir.txt ]; then
+            SRC="$(cat /tmp/wine_srcdir.txt)"
+          fi
+          [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
+          echo "Wine source: $SRC"
+          # Themida 加壳在 wow64 下反复触发特权指令异常导致卡死；
+          # 在 Wow64RaiseException 中直接步进跳过明确的特权指令。
+          python3 "${GITHUB_WORKSPACE}/patches/inject_wow64_skip_priv.py" "$SRC"
 
 
       - name: 应用 MF MediaEngine frame-server 修复（as14725836/wine 7 个提交）
@@ -2515,6 +2528,19 @@ jobs:
           # 旧 Wine 返回 E_NOTIMPL 会被转成 C++ 异常导致游戏退出。
           # 脚本仅修补 E_NOTIMPL 与 IAgileObject 查询，已修复的树自动 skip。
           python3 "${GITHUB_WORKSPACE}/patches/inject_uisettings_agile_color.py" "$SRC"
+      - name: wow64 跳过 Themida 特权指令（所有分支）
+        shell: bash
+        run: |
+          set -e
+          SRC="${WINE_SOURCE_DIR:-}"
+          if [ -z "$SRC" ] && [ -f /tmp/wine_srcdir.txt ]; then
+            SRC="$(cat /tmp/wine_srcdir.txt)"
+          fi
+          [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
+          echo "Wine source: $SRC"
+          # Themida 加壳在 wow64 下反复触发特权指令异常导致卡死；
+          # 在 Wow64RaiseException 中直接步进跳过明确的特权指令。
+          python3 "${GITHUB_WORKSPACE}/patches/inject_wow64_skip_priv.py" "$SRC"
 
 
       - name: 应用 MF MediaEngine frame-server 修复（as14725836/wine 7 个提交）
