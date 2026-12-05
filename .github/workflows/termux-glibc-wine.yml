@@ -619,6 +619,23 @@ jobs:
           echo "Wine source: $SRC"
           python3 "${GITHUB_WORKSPACE}/patches/inject_windowscodecs_jpeg_eoi.py" "$SRC"
 
+      - name: 同步 Wine 11.6 ICU 导出层（Wine < 10.20 分支）
+        shell: bash
+        run: |
+          set -e
+          SRC="${WINE_SOURCE_DIR:-}"
+          if [ -z "$SRC" ] && [ -f /tmp/wine_srcdir.txt ]; then
+            SRC="$(cat /tmp/wine_srcdir.txt)"
+          fi
+          [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
+          echo "Wine source: $SRC"
+          # wine-11.6 (6e073d28dee3) 的 ICU 是 C++ 实现（libs/icucommon + libs/icui18n），
+          # 需要 Wine 11.x 的 C++/PE 工具链；<=10.20 的树没有该工具链，
+          # 因此这里同步 11.6 的完整导出表（1059 项）+ --prefer-native stub 形态，
+          # 并给 9.0/10.0 系补上 configure 注册。>=10.20 的树脚本内自动 skip。
+          python3 "${GITHUB_WORKSPACE}/patches/inject_wine_icu_spec.py" "$SRC"
+
+
       - name: 应用 MF MediaEngine frame-server 修复（as14725836/wine 7 个提交）
         shell: bash
         run: |
@@ -2394,6 +2411,23 @@ jobs:
           [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
           echo "Wine source: $SRC"
           python3 "${GITHUB_WORKSPACE}/patches/inject_windowscodecs_jpeg_eoi.py" "$SRC"
+
+      - name: 同步 Wine 11.6 ICU 导出层（Wine < 10.20 分支）
+        shell: bash
+        run: |
+          set -e
+          SRC="${WINE_SOURCE_DIR:-}"
+          if [ -z "$SRC" ] && [ -f /tmp/wine_srcdir.txt ]; then
+            SRC="$(cat /tmp/wine_srcdir.txt)"
+          fi
+          [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
+          echo "Wine source: $SRC"
+          # wine-11.6 (6e073d28dee3) 的 ICU 是 C++ 实现（libs/icucommon + libs/icui18n），
+          # 需要 Wine 11.x 的 C++/PE 工具链；<=10.20 的树没有该工具链，
+          # 因此这里同步 11.6 的完整导出表（1059 项）+ --prefer-native stub 形态，
+          # 并给 9.0/10.0 系补上 configure 注册。>=10.20 的树脚本内自动 skip。
+          python3 "${GITHUB_WORKSPACE}/patches/inject_wine_icu_spec.py" "$SRC"
+
 
       - name: 应用 MF MediaEngine frame-server 修复（as14725836/wine 7 个提交）
         shell: bash
