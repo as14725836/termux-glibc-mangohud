@@ -2,41 +2,54 @@
 """Cap Valve/WoW64 SEH unwind loops.
 
 GCR.exe under the FEX WoW64 build raises EXCEPTION_GUARD_PAGE, then Wine's
-virtual_unwind() reports the same unknown-PC frame forever: the loop in
-call_seh_handlers() keeps re-unwinding without the control PC ever moving,
-producing millions of "virtual_unwind backtrace ... unknown module" warnings
-and freezing startup.
+virtual_unwind() keeps re-unwinding the same unknown-PC frame without the
+control PC ever moving, producing millions of "virtual_unwind backtrace ...
+unknown module" warnings and freezing startup.
 
-v2: stop as soon as the unwind PC stops advancing (the actual symptom), keep
-the 4096 frame hard cap, keep the non-progressing EstablisherFrame/SP checks,
-and emit a WARN beacon after 64 frames so a live run shows whether this code
-is really executing.
+The ARM64X ntdll ships three copies of this loop (signal_arm64.c,
+signal_arm64ec.c, signal_x86_64.c); FEX WoW64 runs the ARM64 one, so all three
+are patched.
+
+v3: when the unwind stalls on a guard-page exception, resume execution instead
+of reporting an unhandled exception. Wine clears VPROT_GUARD before raising
+STATUS_GUARD_PAGE_VIOLATION, so retrying the faulting instruction is the
+correct one-shot guard-page semantics; aborting here would turn the hang into a
+crash.
 """
 import sys
 from pathlib import Path
 
-MARK = 'WINE_SEH_UNWIND_LOOP_CAP_V2'
-OLD_MARK = 'WINE_SEH_UNWIND_LOOP_CAP */'
+MARK = 'WINE_SEH_UNWIND_LOOP_CAP_V3'
 CAP = 4096
 STUCK_LIMIT = 3
+
+STALL = (
+    '        if (rec->ExceptionCode == STATUS_GUARD_PAGE_VIOLATION)\n'
+    '        {\n'
+    '            WARN( "seh unwind loop: guard page, resuming at %p\\n",\n'
+    '                  (void *)(ULONG_PTR)rec->ExceptionAddress );\n'
+    '            return STATUS_SUCCESS;\n'
+    '        }\n'
+    '        break;\n'
+)
 
 
 def build_loop_new():
     return (
         '    for (;;)\n'
         '    {\n'
-        '        if (++unwind_count > %d)\n'
+        '        if (++unwind_count > ' + str(CAP) + ')\n'
         '        {\n'
         '            ERR( "seh unwind loop: too many frames, aborting\\n" );\n'
-        '            break;\n'
+        + STALL +
         '        }\n'
         '        if (last_pc && (ULONG64)(ULONG_PTR)dispatch.ControlPc == last_pc)\n'
         '        {\n'
-        '            if (++stuck_pc > %d)\n'
+        '            if (++stuck_pc > ' + str(STUCK_LIMIT) + ')\n'
         '            {\n'
-        '                WARN( "seh unwind loop: pc not advancing at %%p (%%u frames), aborting\\n",\n'
+        '                WARN( "seh unwind loop: pc not advancing at %p (%u frames)\\n",\n'
         '                      (void *)dispatch.ControlPc, unwind_count );\n'
-        '                break;\n'
+        + STALL +
         '            }\n'
         '        }\n'
         '        else\n'
@@ -45,9 +58,9 @@ def build_loop_new():
         '            last_pc = (ULONG64)(ULONG_PTR)dispatch.ControlPc;\n'
         '        }\n'
         '        if (unwind_count == 64)\n'
-        '            WARN( "seh unwind cap active: %%u frames at pc %%p\\n", unwind_count,\n'
+        '            WARN( "seh unwind cap active: %u frames at pc %p\\n", unwind_count,\n'
         '                  (void *)dispatch.ControlPc );\n'
-        '        status = virtual_unwind( UNW_FLAG_EHANDLER,' % (CAP, STUCK_LIMIT)
+        '        status = virtual_unwind( UNW_FLAG_EHANDLER,'
     )
 
 
@@ -57,15 +70,15 @@ def build_done_new(sp):
         '        if (!dispatch.EstablisherFrame) break;\n'
         '        if (unwind_count > 1 && (ULONG64)dispatch.EstablisherFrame <= last_frame)\n'
         '        {\n'
-        '            WARN( "seh unwind loop: frame stopped progressing (%%I64x <= %%I64x)\\n",\n'
+        '            WARN( "seh unwind loop: frame stopped progressing (%I64x <= %I64x)\\n",\n'
         '                  (ULONG64)dispatch.EstablisherFrame, last_frame );\n'
-        '            break;\n'
+        + STALL +
         '        }\n'
         '        if ((ULONG64)dispatch.EstablisherFrame == last_frame && (ULONG64)' + sp + ' == last_sp)\n'
         '        {\n'
-        '            WARN( "seh unwind loop: repeated frame %%I64x sp %%I64x\\n",\n'
+        '            WARN( "seh unwind loop: repeated frame %I64x sp %I64x\\n",\n'
         '                  (ULONG64)dispatch.EstablisherFrame, (ULONG64)' + sp + ' );\n'
-        '            break;\n'
+        + STALL +
         '        }\n'
         '        last_frame = (ULONG64)dispatch.EstablisherFrame;\n'
         '        last_sp = (ULONG64)' + sp + ';\n'
@@ -82,36 +95,10 @@ def vars_for(kind):
     return follow, 'context.Rsp'
 
 
-def strip_old(src, kind):
-    """Remove the v1 injection so this run upgrades in place."""
-    if OLD_MARK not in src:
-        return src
-    sp = 'context.Sp' if kind == 'arm64ec' else 'context.Rsp'
-    old_vars = (
-        '    ULONG64 last_frame = 0, last_sp = 0; /* WINE_SEH_UNWIND_LOOP_CAP */\n'
-        '    unsigned int unwind_count = 0;\n'
-    )
-    old_loop = (
-        '    for (;;)\n'
-        '    {\n'
-        '        if (++unwind_count > 4096)\n'
-        '        {\n'
-        '            ERR( "seh unwind loop: too many frames, aborting\\n" );\n'
-        '            break;\n'
-        '        }\n'
-        '        status = virtual_unwind( UNW_FLAG_EHANDLER,'
-    )
-    src = src.replace(old_vars, '')
-    src = src.replace(old_loop, '    for (;;)\n    {\n        status = virtual_unwind( UNW_FLAG_EHANDLER,')
-    src = src.replace(build_done_new(sp), '    unwind_done:\n        if (!dispatch.EstablisherFrame) break;\n')
-    return src
-
-
 def cap_file(path, kind):
     src = path.read_text(errors='surrogateescape')
     if MARK in src:
         return 'already'
-    src = strip_old(src, kind)
     marker = 'NTSTATUS call_seh_handlers( EXCEPTION_RECORD *rec, CONTEXT *orig_context )'
     if kind in ('arm64ec', 'arm64'):
         var_old = '    NTSTATUS status;\n    ULONG_PTR frame;\n    DWORD res;\n'
