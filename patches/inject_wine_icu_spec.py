@@ -68,7 +68,9 @@ def parse_version(root):
     if not os.path.isfile(path):
         return None
     raw = read_text(path).strip()
-    m = re.match(r"^(?:wine-)?(\d+)\.(\d+)", raw)
+    # Wine 源码树的 VERSION 内容是 "Wine version 10.15"（前 13 字符为前缀），
+    # Proton/部分分支可能是 "wine-10.15" 或纯 "10.15"。统一提取首个 X.Y。
+    m = re.search(r"(\d+)\.(\d+)", raw[:60])
     if not m:
         return None
     return (int(m.group(1)), int(m.group(2)))
