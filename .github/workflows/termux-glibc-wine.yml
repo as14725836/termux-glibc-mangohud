@@ -646,6 +646,19 @@ jobs:
           # 因此这里同步 11.6 的完整导出表（1059 项）+ --prefer-native stub 形态，
           # 并给 9.0/10.0 系补上 configure 注册。>=10.20 的树脚本内自动 skip。
           python3 "${GITHUB_WORKSPACE}/patches/inject_wine_icu_spec.py" "$SRC"
+      - name: 安装 AdvHD 所需的最小 ICU 实现（Wine < 10.20 分支）
+        shell: bash
+        run: |
+          set -e
+          SRC="${WINE_SOURCE_DIR:-}"
+          if [ -z "$SRC" ] && [ -f /tmp/wine_srcdir.txt ]; then
+            SRC="$(cat /tmp/wine_srcdir.txt)"
+          fi
+          [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
+          echo "Wine source: $SRC"
+          # AdvHD/AdvHD_chs/AdvHD_new 只导入 9 个 ICU 符号；
+          # 用 UTF-16 code-point 迭代的最小实现替代完整 ICU。
+          python3 "${GITHUB_WORKSPACE}/patches/inject_icu_mini.py" "$SRC"
 
 
       - name: 应用 MF MediaEngine frame-server 修复（as14725836/wine 7 个提交）
@@ -2461,6 +2474,19 @@ jobs:
           # 因此这里同步 11.6 的完整导出表（1059 项）+ --prefer-native stub 形态，
           # 并给 9.0/10.0 系补上 configure 注册。>=10.20 的树脚本内自动 skip。
           python3 "${GITHUB_WORKSPACE}/patches/inject_wine_icu_spec.py" "$SRC"
+      - name: 安装 AdvHD 所需的最小 ICU 实现（Wine < 10.20 分支）
+        shell: bash
+        run: |
+          set -e
+          SRC="${WINE_SOURCE_DIR:-}"
+          if [ -z "$SRC" ] && [ -f /tmp/wine_srcdir.txt ]; then
+            SRC="$(cat /tmp/wine_srcdir.txt)"
+          fi
+          [ -n "$SRC" ] || { echo "ERROR: Wine 源码目录未记录"; exit 1; }
+          echo "Wine source: $SRC"
+          # AdvHD/AdvHD_chs/AdvHD_new 只导入 9 个 ICU 符号；
+          # 用 UTF-16 code-point 迭代的最小实现替代完整 ICU。
+          python3 "${GITHUB_WORKSPACE}/patches/inject_icu_mini.py" "$SRC"
 
 
       - name: 应用 MF MediaEngine frame-server 修复（as14725836/wine 7 个提交）
