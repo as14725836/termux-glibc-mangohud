@@ -77,7 +77,7 @@ def vars_for(kind):
         '    ULONG64 last_frame = 0, last_sp = 0, last_pc = 0; /* ' + MARK + ' */\n'
         '    unsigned int unwind_count = 0, stuck_pc = 0;\n'
     )
-    if kind == 'arm64ec':
+    if kind in ('arm64ec', 'arm64'):
         return follow, 'context.Sp'
     return follow, 'context.Rsp'
 
@@ -113,7 +113,7 @@ def cap_file(path, kind):
         return 'already'
     src = strip_old(src, kind)
     marker = 'NTSTATUS call_seh_handlers( EXCEPTION_RECORD *rec, CONTEXT *orig_context )'
-    if kind == 'arm64ec':
+    if kind in ('arm64ec', 'arm64'):
         var_old = '    NTSTATUS status;\n    ULONG_PTR frame;\n    DWORD res;\n'
     else:
         var_old = '    NTSTATUS status;\n    ULONG_PTR frame, nested_frame;\n    DWORD res;\n'
@@ -140,7 +140,8 @@ def cap_file(path, kind):
 def main():
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path('.')
     statuses = []
-    for name, kind in (('signal_arm64ec.c', 'arm64ec'), ('signal_x86_64.c', 'x86_64')):
+    for name, kind in (('signal_arm64.c', 'arm64'), ('signal_arm64ec.c', 'arm64ec'),
+                       ('signal_x86_64.c', 'x86_64')):
         p = root / 'dlls' / 'ntdll' / name
         if not p.is_file():
             statuses.append('%s:skip' % name)

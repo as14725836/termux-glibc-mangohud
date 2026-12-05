@@ -62,7 +62,7 @@ class ValveSehUnwindCapTest(unittest.TestCase):
             return r, outs
 
     def test_inject_and_idempotent(self):
-        files = {'signal_arm64ec.c': ARM64EC, 'signal_x86_64.c': X86}
+        files = {'signal_arm64.c': ARM64EC, 'signal_arm64ec.c': ARM64EC, 'signal_x86_64.c': X86}
         r, outs = self._run(files)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('injected', r.stdout)
