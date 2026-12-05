@@ -10,28 +10,37 @@ The ARM64X ntdll ships three copies of this loop (signal_arm64.c,
 signal_arm64ec.c, signal_x86_64.c); FEX WoW64 runs the ARM64 one, so all three
 are patched.
 
-v3: when the unwind stalls on a guard-page exception, resume execution instead
-of reporting an unhandled exception. Wine clears VPROT_GUARD before raising
-STATUS_GUARD_PAGE_VIOLATION, so retrying the faulting instruction is the
-correct one-shot guard-page semantics; aborting here would turn the hang into a
-crash.
+v4: when the unwind stalls, first hand the exception to the TEB handler chain
+(that is where the guest/FEX handlers live) instead of silently resuming, so
+the protected game's own exception logic still runs. Only if nobody handles it
+do we resume the faulting instruction for guard pages (Wine clears VPROT_GUARD
+before raising STATUS_GUARD_PAGE_VIOLATION, so a retry is the correct one-shot
+guard-page semantics), and abort otherwise.
 """
 import sys
 from pathlib import Path
 
-MARK = 'WINE_SEH_UNWIND_LOOP_CAP_V3'
+MARK = 'WINE_SEH_UNWIND_LOOP_CAP_V4'
 CAP = 4096
 STUCK_LIMIT = 3
-
 STALL = (
     '        if (rec->ExceptionCode == STATUS_GUARD_PAGE_VIOLATION)\n'
     '        {\n'
+    '            if (!teb_tried)\n'
+    '            {\n'
+    '                teb_tried = TRUE;\n'
+    '                dispatch.LanguageHandler = NULL;\n'
+    '                WARN( "seh unwind loop: guard page, trying TEB handlers at %p\\n",\n'
+    '                      (void *)(ULONG_PTR)rec->ExceptionAddress );\n'
+    '                goto call_teb_handlers;\n'
+    '            }\n'
     '            WARN( "seh unwind loop: guard page, resuming at %p\\n",\n'
     '                  (void *)(ULONG_PTR)rec->ExceptionAddress );\n'
     '            return STATUS_SUCCESS;\n'
     '        }\n'
     '        break;\n'
 )
+
 
 
 def build_loop_new():
@@ -89,6 +98,7 @@ def vars_for(kind):
     follow = (
         '    ULONG64 last_frame = 0, last_sp = 0, last_pc = 0; /* ' + MARK + ' */\n'
         '    unsigned int unwind_count = 0, stuck_pc = 0;\n'
+        '    BOOL teb_tried = FALSE;\n'
     )
     if kind in ('arm64ec', 'arm64'):
         return follow, 'context.Sp'
@@ -120,6 +130,11 @@ def cap_file(path, kind):
     if done_old not in src:
         return 'no-match:done'
     src = src.replace(done_old, build_done_new(sp), 1)
+    k = src.find('if (dispatch.LanguageHandler)', j)
+    if k < 0:
+        return 'no-match:lh'
+    k = src.rfind('\n', 0, k) + 1
+    src = src[:k] + '    call_teb_handlers:\n' + src[k:]
     path.write_text(src, errors='surrogateescape')
     return 'injected'
 

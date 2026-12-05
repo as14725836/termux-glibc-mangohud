@@ -22,6 +22,8 @@ ARM64EC = '''NTSTATUS call_seh_handlers( EXCEPTION_RECORD *rec, CONTEXT *orig_co
     unwind_done:
         if (!dispatch.EstablisherFrame) break;
         if (!is_valid_arm64ec_frame( dispatch.EstablisherFrame )) break;
+        if (dispatch.LanguageHandler) { break; }
+        else while (is_valid_frame( (ULONG_PTR)teb_frame ) && (ULONG64)teb_frame < context.Sp) { break; }
     }
 }
 '''
@@ -41,6 +43,8 @@ X86 = '''NTSTATUS call_seh_handlers( EXCEPTION_RECORD *rec, CONTEXT *orig_contex
     unwind_done:
         if (!dispatch.EstablisherFrame) break;
         if (!is_valid_frame( dispatch.EstablisherFrame )) break;
+        if (dispatch.LanguageHandler) { break; }
+        else while (is_valid_frame( (ULONG_PTR)teb_frame ) && (ULONG64)teb_frame < context.Rsp) { break; }
     }
 }
 '''
@@ -71,6 +75,8 @@ class ValveSehUnwindCapTest(unittest.TestCase):
             self.assertIn('unwind_count > 4096', text)
             self.assertIn('STATUS_GUARD_PAGE_VIOLATION', text)
             self.assertIn('return STATUS_SUCCESS', text)
+            self.assertIn('call_teb_handlers', text)
+            self.assertIn('dispatch.LanguageHandler = NULL', text)
             self.assertIn('pc not advancing', text)
             self.assertIn('seh unwind cap active', text)
             self.assertIn('last_pc', text)
